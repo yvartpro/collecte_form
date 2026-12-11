@@ -1,0 +1,36 @@
+{
+  "name": "collecte",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline-first dynamic data collection platform (PWA + API)",
+  "scripts": {
+    "dev": "node --watch backend/src/server.js",
+    "start": "node backend/src/server.js",
+    "build:css": "tailwindcss -c frontend/tailwind.config.js -i frontend/src/css/input.css -o frontend/public/styles.css --minify",
+    "dev:css": "tailwindcss -c frontend/tailwind.config.js -i frontend/src/css/input.css -o frontend/public/styles.css --watch",
+    "build": "npm run build:css",
+    "db:migrate": "sequelize-cli db:migrate",
+    "db:migrate:undo": "sequelize-cli db:migrate:undo",
+    "db:seed": "sequelize-cli db:seed:all",
+    "db:seed:undo": "sequelize-cli db:seed:undo:all",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "bcrypt": "^5.1.1",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.0.0",
+    "jsonwebtoken": "^9.0.2",
+    "mysql2": "^3.12.0",
+    "sequelize": "^6.37.5",
+    "uuid": "^11.0.5"
+  },
+  "devDependencies": {
+    "sequelize-cli": "^6.6.2",
+    "tailwindcss": "^3.4.17"
+  }
+}
