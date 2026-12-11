@@ -10,6 +10,7 @@
     "build:css": "tailwindcss -c frontend/tailwind.config.js -i frontend/src/css/input.css -o frontend/public/styles.css --minify",
     "dev:css": "tailwindcss -c frontend/tailwind.config.js -i frontend/src/css/input.css -o frontend/public/styles.css --watch",
     "build": "npm run build:css",
+    "db:create": "sequelize-cli db:create",
     "db:migrate": "sequelize-cli db:migrate",
     "db:migrate:undo": "sequelize-cli db:migrate:undo",
     "db:seed": "sequelize-cli db:seed:all",

@@ -1,33 +1,60 @@
-# API (Phase 1)
+# API
 
 Base URL: `/api`
 
+All `/api/*` responses are JSON. Authenticated endpoints require either:
+- `Authorization: Bearer <jwt>` header, or
+- `access_token` httpOnly cookie (set by login/register).
+
 ## Health
 
-### `GET /api/health`
+- `GET /api/health` — service + DB status (`200` ok, `503` degraded)
 
-Returns service health and database connectivity status.
+## Auth
 
-- `200` when the database is reachable
-- `503` when the database is unreachable (API is up but degraded)
+- `POST /api/auth/register` — `{ first_name, last_name, email, phone?, password }` -> `{ user, token }` (+ sets cookie)
+- `POST /api/auth/login` — `{ email, password }` -> `{ user, token }` (+ sets cookie)
+- `POST /api/auth/logout` — clears cookie
+- `GET /api/auth/me` — current user (auth required)
 
-Example response:
+## Organizations (auth required)
 
-```json
-{
-  "status": "ok",
-  "app": "Collecte",
-  "env": "development",
-  "timestamp": "2026-01-01T00:00:00.000Z",
-  "uptimeSeconds": 12,
-  "database": { "status": "ok" }
-}
-```
+- `POST /api/organizations` — create org (creator becomes owner)
+- `GET /api/organizations` — list orgs for current user
+- `GET /api/organizations/:id` — org detail + members (membership required)
+- `GET /api/organizations/:id/members` — list members
+- `POST /api/organizations/:id/members` — add member `{ user_id? | email?, role }` (owner/admin)
 
-## Planned modules (later phases)
+## Projects (auth required, org/project membership enforced)
 
-- `/api/auth` — registration, login, logout, password reset
-- `/api/organizations` — org management and memberships
-- `/api/projects` — projects and assignments
-- `/api/forms` — form builder, versions, publishing
-- `/api/sync` — offline package download and batch submission sync
+- `POST /api/projects` — `{ organization_id, name, ... }`
+- `GET /api/projects` — list accessible projects (optional `?organization_id=`)
+- `GET /api/projects/:id` — project detail + members
+- `PATCH /api/projects/:id` — update (manager/researcher)
+- `GET /api/projects/:id/members` — list members
+- `POST /api/projects/:id/members` — add member `{ user_id? | email?, role }`
+
+## Forms (auth required)
+
+- `POST /api/forms` — `{ project_id, title, description?, definition? }` (creates form + v1)
+- `GET /api/forms/project/:projectId` — list forms for a project
+- `GET /api/forms/:id` — form detail + versions
+- `GET /api/forms/:id/published` — published version
+- `POST /api/forms/:id/versions` — `{ definition, publish? }` create new version
+- `POST /api/forms/:id/versions/:versionId/publish` — publish a version
+
+## Submissions (auth required)
+
+- `POST /api/submissions` — create a submission (idempotent on `client_submission_id`)
+  - body: `{ client_submission_id, project_id, form_id, form_version_id, answers, status?, collected_at?, submitted_at?, device_id? }`
+- `GET /api/submissions/project/:projectId` — list submissions for a project (manager/researcher)
+
+## Sync (auth required)
+
+- `POST /api/sync/submissions` — batch push
+  - body: `{ device?: { uuid, label?, platform?, metadata? }, submissions: [ ...submissionPayloads ] }`
+  - returns per-item results; idempotent by `client_submission_id`
+
+## Notes
+
+- This is the Phase 2/3 foundation API. Validation, file uploads, offline-package download, richer RBAC, and full sync/download flows are expanded in later phases.

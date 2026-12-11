@@ -1,31 +1,40 @@
-# Database (Phase 1)
+# Database
 
 ## Engine
 
 - MySQL (mysql2 driver)
 - Sequelize ORM
-- Schema managed exclusively via Sequelize CLI migrations
+- Schema managed exclusively via Sequelize CLI migrations (`npm run db:migrate`)
 
-## Current state
+## Current schema (Phase 2 foundation)
 
-Phase 1 establishes the database configuration and migration/seed infrastructure.
-No domain tables are created yet (they land in Phase 2: users, organizations, memberships, projects).
+The initial migration (`backend/src/migrations/20261211000000-initial-schema.cjs`) creates:
 
-## Conventions (to follow in all migrations)
+- `users` — accounts (bcrypt password_hash, status, email_verified_at)
+- `organizations` — tenant/workspace container
+- `organization_members` — user <-> organization membership + role (owner/administrator/researcher/investigator)
+- `projects` — projects within an organization
+- `project_members` — user <-> project membership + role (manager/researcher/investigator)
+- `forms` — form container per project
+- `form_versions` — immutable, versioned JSON `definition` (the dynamic form schema); forms point to latest/published version
+- `project_form_assignments` — assigns a form to a user within a project
+- `devices` — known client devices (for sync tracking)
+- `submissions` — collected data; `answers` is JSON and `client_submission_id` is a unique client-generated UUID for idempotent sync
+- `sync_logs` — sync batch audit records
 
-- UUID primary identifiers for business entities exposed across systems (submissions use client-generated UUIDs).
-- `underscored: true` column naming.
-- Timestamps (`created_at`, `updated_at`) on all tables.
-- Foreign keys with explicit `onDelete`/`onUpdate` rules.
-- Indexes on foreign keys, lookup fields, and sync-critical columns (e.g. `submissions.uuid` unique).
-- JSON columns for dynamic form definitions and submission answers (never dynamic tables per form).
+## Key design rules
+
+- **No dynamic tables per form.** Form definitions are JSON in `form_versions.definition`. Submission answers are JSON in `submissions.answers`.
+- **Version immutability.** Submissions reference `form_version_id`; published versions must not be mutated (new changes => new version).
+- **Idempotent sync.** `submissions.client_submission_id` is UNIQUE; the server upserts/returns existing on retry.
+- **Isolation.** Every project belongs to an organization; access is enforced via organization/project membership.
 
 ## Commands
 
-Run from `backend/`:
+Run from the project root:
 
 ```bash
-npx sequelize-cli db:migrate
-npx sequelize-cli db:migrate:undo
-npx sequelize-cli db:seed:all
+npm run db:migrate
+npm run db:migrate:undo
+npm run db:seed
 ```
