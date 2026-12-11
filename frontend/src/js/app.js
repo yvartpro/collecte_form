@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { store } from './store.js';
-import { addRoute, startRouter, navigate } from './router.js';
+import { addRoute, setNotFound, startRouter, navigate } from './router.js';
 import { esc, setApp, pageTitle, loading, errorBox, fmtDate, badge } from './ui.js';
 
 const APP_VERSION = '0.1.0';
