@@ -7,7 +7,7 @@ const bcrypt = require('bcrypt');
 module.exports = {
   async up(queryInterface) {
     const now = new Date();
-    const passwordHash = await bcrypt.hash('gHAg57_FajHf7eABg7', 12);
+    const passwordHash = await bcrypt.hash('password', 12);
 
     const userId = randomUUID();
     const orgId = randomUUID();
@@ -18,9 +18,9 @@ module.exports = {
     await queryInterface.bulkInsert('users', [{
       id: userId,
       uuid: randomUUID(),
-      first_name: 'Yves',
-      last_name: 'Bucana',
-      email: 'yvart.pro@gmail.com',
+      first_name: 'Admin',
+      last_name: 'User',
+      email: 'admin@gmail.com',
       phone: null,
       password_hash: passwordHash,
       status: 'active',
@@ -28,9 +28,9 @@ module.exports = {
       last_login_at: null,
       created_at: now,
       updated_at: now,
-    }]);
-
+    }])
+},
   async down(queryInterface) {
-    await queryInterface.bulkDelete('users', { email: 'yvart.pro@gmail.com' }, {});
+    await queryInterface.bulkDelete('users', { email: 'admin@gmail.com' }, {});
   },
 };
