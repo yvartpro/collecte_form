@@ -458,7 +458,10 @@ async function projectDetailPage({ params }) {
       </div>
 
       <div class="card p-6 mt-6">
-        <h3 class="font-semibold text-slate-900 mb-4">Recent submissions (${subs.length})</h3>
+        <div class="flex items-center justify-between gap-3 mb-4">
+          <h3 class="font-semibold text-slate-900">Recent submissions (${subs.length})</h3>
+          <button class="btn-secondary" id="export-project-excel-btn" type="button" ${subs.length ? '' : 'disabled'}>Export to Excel (CSV)</button>
+        </div>
         ${subs.length ? `<div class="overflow-x-auto"><table class="min-w-full text-sm">
           <thead><tr class="text-left text-slate-500 border-b"><th class="py-2 pr-4">Form</th><th class="py-2 pr-4">Submitted by</th><th class="py-2 pr-4">Status</th><th class="py-2">Date</th></tr></thead>
           <tbody>${subs.slice(0,20).map(s => `
@@ -469,6 +472,35 @@ async function projectDetailPage({ params }) {
               <td class="py-2 text-slate-500">${esc(fmtDate(s.created_at))}</td>
             </tr>`).join('')}</tbody></table></div>` : `<p class="text-sm text-slate-500">No submissions yet.</p>`}
       </div>`;
+
+    const exportBtn = document.getElementById('export-project-excel-btn');
+    if (exportBtn) {
+      exportBtn.addEventListener('click', () => {
+        const header = ['Submitted at', 'Form', 'Submitted by', 'Status', 'Answers'];
+        const rows = subs.map(s => [
+          fmtDate(s.collected_at || s.created_at),
+          s.form?.title || s.form_id || '',
+          s.submitter?.email || '',
+          s.status || '',
+          JSON.stringify(s.answers || {})
+        ]);
+        const escapeCsv = (v) => {
+          const str = String(v ?? '');
+          if (/[",\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
+          return str;
+        };
+        const csv = '\uFEFF' + [header, ...rows].map(r => r.map(escapeCsv).join(',')).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${slugKey(project.name || 'project')}_submissions.csv`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+    }
   } catch (err) {
     document.getElementById('project-detail').innerHTML = errorBox(err.message);
   }
@@ -850,68 +882,72 @@ function renderAnswersTable(submissions, definition) {
     </div>`;
 }
 
+function exportSubmissionsExcel(submissions, definition, formTitle) {
+  const fields = (definition?.sections || []).flatMap(s => s.fields || []);
+  const cols = fields.length ? fields : Object.keys((submissions[0] && submissions[0].answers) || {}).map(k => ({ key: k, label: k }));
+  const header = ['Submitted at', 'Submitted by', ...cols.map(c => c.label || c.key), 'Status'];
+  const rows = submissions.map(s => [
+    fmtDate(s.collected_at || s.created_at),
+    s.submitter?.email || '',
+    ...cols.map(c => formatAnswerValue(s.answers ? s.answers[c.key] : undefined)),
+    s.status || ''
+  ]);
+  const escapeCsv = (v) => {
+    const str = String(v ?? '');
+    if (/[",\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
+    return str;
+  };
+  const csv = '\uFEFF' + [header, ...rows].map(r => r.map(escapeCsv).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${slugKey(formTitle || 'submissions')}_submissions.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 async function formDetailPage({ params }) {
   const user = authGuard(); if (!user) return;
-  setApp(shell(`${pageTitle('Form', 'Build fields, publish versions, and collect data.')}<div id="form-detail">${loading()}</div>`));
+  setApp(shell(`<div id="form-detail">${loading()}</div>`));
   bindLogout();
   try {
     const { form } = await api.get(`/api/forms/${params.id}`);
     const latest = form.latestVersion || (form.versions && form.versions[0]) || null;
     const def = latest?.definition || { title: form.title, sections: [{ title: 'General', fields: [] }] };
     const builderState = normalizeDef(def);
+    let activeTab = 'collect'; // default: Collect is the primary action
 
-    document.getElementById('form-detail').innerHTML = `
-      <div class="card p-6 mb-6">
-        <div class="flex flex-wrap items-start justify-between gap-3">
+    const renderTabs = () => `
+      <div class="border-b border-slate-200 mb-6">
+        <nav class="flex gap-4" aria-label="Form tabs">
+          <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'collect' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="collect">Collect data</button>
+          <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'builder' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="builder">Form builder</button>
+          <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'submissions' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="submissions">Submissions</button>
+        </nav>
+      </div>`;
+
+    const renderBuilderTab = () => `
+      <div class="card p-6">
+        <div class="flex items-start justify-between gap-3 mb-4">
           <div>
-            <h2 class="text-xl font-semibold text-slate-900">${esc(form.title)}</h2>
-            <p class="text-sm text-slate-600 mt-1">${esc(form.description || 'No description')}</p>
-            <p class="text-xs text-slate-500 mt-2">Status: ${esc(form.status)} · Latest v${esc(latest?.version_number || '-')} · Published v${esc(form.publishedVersion?.version_number || 'none')}</p>
-          </div>
-          <div class="flex gap-2">
-            <a class="btn-secondary" href="#/projects/${esc(form.project_id)}">Back to project</a>
-            <button class="btn-primary" id="publish-btn" ${latest ? '' : 'disabled'}>Publish latest version</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="grid gap-6 lg:grid-cols-2">
-        <div class="card p-6">
-          <div class="mb-4">
             <h3 class="font-semibold text-slate-900">Form builder</h3>
             <p class="text-xs text-slate-500 mt-1">Add fields and choose a type. Saving creates a new version (old versions stay intact).</p>
           </div>
-          <div id="builder-host"></div>
-          <div class="mt-4 flex gap-2">
-            <button class="btn-primary" id="save-version-btn">Save as new version</button>
-          </div>
-          <div id="form-action-msg" class="mt-3"></div>
-          <details class="mt-4">
-            <summary class="text-xs text-slate-500 cursor-pointer">Show generated JSON (read-only)</summary>
-            <pre id="builder-json" class="mt-2 text-xs bg-slate-50 border rounded-md p-3 overflow-auto max-h-64"></pre>
-          </details>
+          <button class="btn-primary" id="publish-btn" ${latest ? '' : 'disabled'}>Publish latest version</button>
         </div>
-
-        <div class="card p-6">
-          <h3 class="font-semibold text-slate-900 mb-1">Preview / Collect</h3>
-          <p class="text-xs text-slate-500 mb-4">Live preview of the form you are building. Submitting saves a real record (online).</p>
-          <form id="preview-form" class="space-y-4">
-            <div id="preview-host"></div>
-            <div id="submit-msg" class="hidden"></div>
-            <button class="btn-primary" type="submit">Submit (online)</button>
-          </form>
+        <div id="builder-host"></div>
+        <div class="mt-4 flex gap-2">
+          <button class="btn-primary" id="save-version-btn">Save as new version</button>
         </div>
+        <div id="form-action-msg" class="mt-3"></div>
+        <details class="mt-4">
+          <summary class="text-xs text-slate-500 cursor-pointer">Show generated JSON (read-only)</summary>
+          <pre id="builder-json" class="mt-2 text-xs bg-slate-50 border rounded-md p-3 overflow-auto max-h-64"></pre>
+        </details>
       </div>
-
-      <div class="card p-6 mt-6">
-        <div class="flex items-center justify-between gap-3 mb-3">
-          <h3 class="font-semibold text-slate-900">Collected submissions</h3>
-          <button class="btn-secondary" id="refresh-subs-btn" type="button">Refresh</button>
-        </div>
-        <p class="text-xs text-slate-500 mb-4">Data saved by investigators for this form (visible to organization/project managers).</p>
-        <div id="form-submissions">${loading('Loading submissions...')}</div>
-      </div>
-
       <div class="card p-6 mt-6">
         <h3 class="font-semibold text-slate-900 mb-3">Versions</h3>
         <div class="overflow-x-auto">
@@ -929,86 +965,150 @@ async function formDetailPage({ params }) {
         </div>
       </div>`;
 
-    const loadSubmissions = async () => {
-      const host = document.getElementById('form-submissions');
-      if (!host) return;
-      host.innerHTML = loading('Loading submissions...');
-      try {
-        const data = await api.get(`/api/submissions/project/${form.project_id}?form_id=${encodeURIComponent(form.id)}`);
-        const defNow = buildDefinitionFromBuilder(builderState, form.title);
-        host.innerHTML = renderAnswersTable(data.submissions || [], defNow);
-      } catch (err) {
-        host.innerHTML = errorBox(err.message);
-      }
-    };
+    const renderCollectTab = () => `
+      <div class="card p-6 max-w-3xl">
+        <h3 class="font-semibold text-slate-900 mb-1">Collect data</h3>
+        <p class="text-xs text-slate-500 mb-4">Fill the form and save the submission. This is the primary action for investigators.</p>
+        <form id="preview-form" class="space-y-4">
+          <div id="preview-host"></div>
+          <div id="submit-msg" class="hidden"></div>
+          <button class="btn-primary" type="submit">Save submission</button>
+        </form>
+      </div>`;
 
-    const refreshPreview = () => {
-      const definition = buildDefinitionFromBuilder(builderState, form.title);
-      document.getElementById('preview-host').innerHTML = renderDefinition(definition);
-      document.getElementById('builder-json').textContent = JSON.stringify(definition, null, 2);
-      return definition;
-    };
+    const renderSubmissionsTab = () => `
+      <div class="card p-6">
+        <div class="flex items-center justify-between gap-3 mb-3">
+          <h3 class="font-semibold text-slate-900">Collected submissions</h3>
+          <button class="btn-secondary" id="refresh-subs-btn" type="button">Refresh</button>
+        </div>
+        <p class="text-xs text-slate-500 mb-4">Data saved for this form (visible to organization/project managers).</p>
+        <div id="form-submissions">${loading('Loading submissions...')}</div>
+      </div>`;
 
-    renderBuilder(builderState, 'builder-host');
-    bindBuilder(builderState, 'builder-host', refreshPreview);
-    refreshPreview();
+    const renderPage = () => {
+      const host = document.getElementById('form-detail');
+      host.innerHTML = `
+        <div class="mb-4">
+          <a class="text-sm text-brand-600 hover:underline" href="#/projects/${esc(form.project_id)}">&larr; Back to project</a>
+        </div>
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-2">
+          <div>
+            <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Form</p>
+            <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">${esc(form.title)}</h1>
+            <p class="mt-1 text-slate-600">${esc(form.description || 'No description')}</p>
+            <p class="text-xs text-slate-500 mt-2">Status: ${esc(form.status)} · Latest v${esc(latest?.version_number || '-')} · Published v${esc(form.publishedVersion?.version_number || 'none')}</p>
+          </div>
+          ${badge(form.status, form.status === 'published' ? 'green' : 'slate')}
+        </div>
+        ${renderTabs()}
+        <div id="tab-content"></div>
+      `;
 
-    const msg = document.getElementById('form-action-msg');
-    document.getElementById('save-version-btn').addEventListener('click', async () => {
-      msg.innerHTML = '';
-      const definition = buildDefinitionFromBuilder(builderState, form.title);
-      const allFields = definition.sections.flatMap(s => s.fields);
-      if (allFields.length === 0) { msg.innerHTML = errorBox('Add at least one field.'); return; }
-      const keys = allFields.map(f => f.key);
-      if (new Set(keys).size !== keys.length) { msg.innerHTML = errorBox('Field keys must be unique.'); return; }
-      if (allFields.some(f => !f.label)) { msg.innerHTML = errorBox('Every field needs a label.'); return; }
-      try {
-        await api.post(`/api/forms/${form.id}/versions`, { definition });
-        msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">New version saved.</div>`;
-        await formDetailPage({ params });
-      } catch (err) { msg.innerHTML = errorBox(err.message); }
-    });
+      host.querySelectorAll('.tab-btn').forEach((btn) => {
+        btn.addEventListener('click', () => { activeTab = btn.dataset.tab; renderPage(); });
+      });
 
-    document.getElementById('publish-btn').addEventListener('click', async () => {
-      msg.innerHTML = '';
-      try {
-        const latestId = latest.id;
-        await api.post(`/api/forms/${form.id}/versions/${latestId}/publish`, {});
-        msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">Version published.</div>`;
-        await formDetailPage({ params });
-      } catch (err) { msg.innerHTML = errorBox(err.message); }
-    });
-
-    document.getElementById('preview-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const formEl = e.currentTarget;
-      const submitMsg = document.getElementById('submit-msg');
-      submitMsg.classList.add('hidden');
-      const definition = buildDefinitionFromBuilder(builderState, form.title);
-      try {
-        const answers = collectAnswers(definition, formEl);
-        const payload = {
-          client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
-          project_id: form.project_id,
-          form_id: form.id,
-          form_version_id: latest.id,
-          answers,
-          status: 'submitted',
-          collected_at: new Date().toISOString(),
-          submitted_at: new Date().toISOString(),
+      const tabContent = document.getElementById('tab-content');
+      if (activeTab === 'builder') {
+        tabContent.innerHTML = renderBuilderTab();
+        const refreshBuilderPreview = () => {
+          const definition = buildDefinitionFromBuilder(builderState, form.title);
+          document.getElementById('builder-json').textContent = JSON.stringify(definition, null, 2);
+          return definition;
         };
-        await api.post('/api/submissions', payload);
-        submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
-        submitMsg.textContent = 'Submission saved.';
-        formEl.reset();
-        loadSubmissions();
-      } catch (err) {
-        submitMsg.className = ''; submitMsg.innerHTML = errorBox(err.message);
-      }
-    });
+        renderBuilder(builderState, 'builder-host');
+        bindBuilder(builderState, 'builder-host', refreshBuilderPreview);
+        refreshBuilderPreview();
 
-    document.getElementById('refresh-subs-btn').addEventListener('click', loadSubmissions);
-    loadSubmissions();
+        const msg = document.getElementById('form-action-msg');
+        document.getElementById('save-version-btn').addEventListener('click', async () => {
+          msg.innerHTML = '';
+          const definition = buildDefinitionFromBuilder(builderState, form.title);
+          const allFields = definition.sections.flatMap(s => s.fields);
+          if (allFields.length === 0) { msg.innerHTML = errorBox('Add at least one field.'); return; }
+          const keys = allFields.map(f => f.key);
+          if (new Set(keys).size !== keys.length) { msg.innerHTML = errorBox('Field keys must be unique.'); return; }
+          if (allFields.some(f => !f.label)) { msg.innerHTML = errorBox('Every field needs a label.'); return; }
+          try {
+            await api.post(`/api/forms/${form.id}/versions`, { definition });
+            msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">New version saved.</div>`;
+            await formDetailPage({ params });
+          } catch (err) { msg.innerHTML = errorBox(err.message); }
+        });
+
+        const publishBtn = document.getElementById('publish-btn');
+        publishBtn.addEventListener('click', async () => {
+          msg.innerHTML = '';
+          try {
+            await api.post(`/api/forms/${form.id}/versions/${latest.id}/publish`, {});
+            msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">Version published.</div>`;
+            await formDetailPage({ params });
+          } catch (err) { msg.innerHTML = errorBox(err.message); }
+        });
+      } else if (activeTab === 'submissions') {
+        tabContent.innerHTML = renderSubmissionsTab();
+        let lastSubs = [];
+        const loadSubmissions = async () => {
+          const subsHost = document.getElementById('form-submissions');
+          if (!subsHost) return;
+          subsHost.innerHTML = loading('Loading submissions...');
+          try {
+            const data = await api.get(`/api/submissions/project/${form.project_id}?form_id=${encodeURIComponent(form.id)}`);
+            lastSubs = data.submissions || [];
+            const defNow = buildDefinitionFromBuilder(builderState, form.title);
+            subsHost.innerHTML = `
+              <div class="mb-3 flex justify-end">
+                <button class="btn-secondary" id="export-excel-btn" type="button" ${lastSubs.length ? '' : 'disabled'}>Export to Excel (CSV)</button>
+              </div>
+              ${renderAnswersTable(lastSubs, defNow)}
+            `;
+            document.getElementById('export-excel-btn').addEventListener('click', () => {
+              const defNow2 = buildDefinitionFromBuilder(builderState, form.title);
+              exportSubmissionsExcel(lastSubs, defNow2, form.title);
+            });
+          } catch (err) {
+            subsHost.innerHTML = errorBox(err.message);
+          }
+        };
+        document.getElementById('refresh-subs-btn').addEventListener('click', loadSubmissions);
+        loadSubmissions();
+      } else {
+        // Collect tab (default)
+        tabContent.innerHTML = renderCollectTab();
+        const definition = buildDefinitionFromBuilder(builderState, form.title);
+        document.getElementById('preview-host').innerHTML = renderDefinition(definition);
+        document.getElementById('preview-form').addEventListener('submit', async (e) => {
+          e.preventDefault();
+          const formEl = e.currentTarget;
+          const submitMsg = document.getElementById('submit-msg');
+          submitMsg.classList.add('hidden');
+          if (!latest) { submitMsg.className=''; submitMsg.innerHTML = errorBox('This form has no version to submit against.'); return; }
+          const defNow = buildDefinitionFromBuilder(builderState, form.title);
+          try {
+            const answers = collectAnswers(defNow, formEl);
+            const payload = {
+              client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
+              project_id: form.project_id,
+              form_id: form.id,
+              form_version_id: latest.id,
+              answers,
+              status: 'submitted',
+              collected_at: new Date().toISOString(),
+              submitted_at: new Date().toISOString(),
+            };
+            await api.post('/api/submissions', payload);
+            submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
+            submitMsg.textContent = 'Submission saved.';
+            formEl.reset();
+          } catch (err) {
+            submitMsg.className = ''; submitMsg.innerHTML = errorBox(err.message);
+          }
+        });
+      }
+    };
+
+    renderPage();
   } catch (err) {
     document.getElementById('form-detail').innerHTML = errorBox(err.message);
   }
