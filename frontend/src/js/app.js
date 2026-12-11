@@ -474,51 +474,274 @@ async function projectDetailPage({ params }) {
   }
 }
 
+/* ------------------------------ Form Builder ------------------------------ */
+const FIELD_TYPES = [
+  { value: 'text', label: 'Short text' },
+  { value: 'textarea', label: 'Long text' },
+  { value: 'number', label: 'Number' },
+  { value: 'decimal', label: 'Decimal' },
+  { value: 'email', label: 'Email' },
+  { value: 'phone', label: 'Phone' },
+  { value: 'date', label: 'Date' },
+  { value: 'datetime', label: 'Date & time' },
+  { value: 'boolean', label: 'Yes / No' },
+  { value: 'select', label: 'Dropdown' },
+  { value: 'radio', label: 'Radio buttons' },
+];
+
+function slugKey(label) {
+  return String(label || '')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase().trim()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 40) || 'field';
+}
+
+function defaultField() {
+  return { key: '', label: '', type: 'text', required: false, optionsText: '', placeholder: '' };
+}
+
+function normalizeDef(def) {
+  const sections = (def?.sections || []).map((s) => ({
+    title: s.title || 'Section',
+    fields: (s.fields || []).map((f) => ({
+      key: f.key || slugKey(f.label),
+      label: f.label || '',
+      type: f.type || 'text',
+      required: !!f.required,
+      placeholder: f.placeholder || '',
+      optionsText: (f.options || []).map((o) => (typeof o === 'string' ? o : (o.label ?? o.value ?? ''))).join(', '),
+      min: f.validation?.min ?? '',
+      max: f.validation?.max ?? '',
+    })),
+  }));
+  return { title: def?.title || 'Form', sections: sections.length ? sections : [{ title: 'General', fields: [] }] };
+}
+
+function builderFieldRow(sectionIndex, fieldIndex, field) {
+  const typeOptions = FIELD_TYPES.map(t => `<option value="${t.value}" ${field.type === t.value ? 'selected' : ''}>${t.label}</option>`).join('');
+  const needsOptions = field.type === 'select' || field.type === 'radio';
+  const needsMinMax = field.type === 'number' || field.type === 'decimal';
+  return `
+    <div class="rounded-lg border border-slate-200 p-4 bg-slate-50" data-s="${sectionIndex}" data-f="${fieldIndex}">
+      <div class="flex items-start justify-between gap-3 mb-3">
+        <p class="text-sm font-medium text-slate-700">Field ${fieldIndex + 1}</p>
+        <button type="button" class="text-sm text-red-600 hover:underline" data-action="remove-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Remove</button>
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label class="label">Label</label>
+          <input class="input" data-action="field-label" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.label)}" placeholder="e.g. Family name" />
+        </div>
+        <div>
+          <label class="label">Type</label>
+          <select class="input" data-action="field-type" data-s="${sectionIndex}" data-f="${fieldIndex}">${typeOptions}</select>
+        </div>
+        <div>
+          <label class="label">Field key</label>
+          <input class="input font-mono text-xs" data-action="field-key" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.key)}" placeholder="auto_from_label" />
+        </div>
+        <div class="flex items-end pb-2">
+          <label class="inline-flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-brand-600" data-action="field-required" data-s="${sectionIndex}" data-f="${fieldIndex}" ${field.required ? 'checked' : ''} />
+            Required
+          </label>
+        </div>
+      </div>
+      ${needsOptions ? `
+        <div class="mt-3">
+          <label class="label">Options (comma-separated)</label>
+          <input class="input" data-action="field-options" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.optionsText)}" placeholder="e.g. Yes, No, Maybe" />
+        </div>` : ''}
+      ${needsMinMax ? `
+        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+          <div><label class="label">Min (optional)</label><input class="input" type="number" data-action="field-min" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.min)}" /></div>
+          <div><label class="label">Max (optional)</label><input class="input" type="number" data-action="field-max" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.max)}" /></div>
+        </div>` : ''}
+      <div class="mt-3">
+        <label class="label">Placeholder (optional)</label>
+        <input class="input" data-action="field-placeholder" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.placeholder || '')}" />
+      </div>
+    </div>`;
+}
+
+function renderBuilder(state, containerId) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+  el.innerHTML = `
+    <div class="space-y-6">
+      ${state.sections.map((section, si) => `
+        <div class="rounded-xl border border-slate-200 p-4">
+          <div class="flex items-center justify-between gap-3 mb-4">
+            <div class="flex-1">
+              <label class="label">Section title</label>
+              <input class="input" data-action="section-title" data-s="${si}" value="${esc(section.title)}" />
+            </div>
+            ${state.sections.length > 1 ? `<button type="button" class="btn-secondary mt-6" data-action="remove-section" data-s="${si}">Remove section</button>` : ''}
+          </div>
+          <div class="space-y-3">
+            ${section.fields.map((f, fi) => builderFieldRow(si, fi, f)).join('')}
+          </div>
+          <div class="mt-4">
+            <button type="button" class="btn-secondary" data-action="add-field" data-s="${si}">+ Add field</button>
+          </div>
+        </div>
+      `).join('')}
+      <div>
+        <button type="button" class="btn-secondary" data-action="add-section">+ Add section</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindBuilder(state, containerId, onChange) {
+  const el = document.getElementById(containerId);
+  if (!el) return;
+
+  const rerender = () => { renderBuilder(state, containerId); bindBuilder(state, containerId, onChange); onChange && onChange(); };
+
+  el.onclick = (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    const si = Number(btn.dataset.s);
+    const fi = Number(btn.dataset.f);
+    if (action === 'add-field') { state.sections[si].fields.push(defaultField()); rerender(); }
+    if (action === 'remove-field') { state.sections[si].fields.splice(fi, 1); rerender(); }
+    if (action === 'add-section') { state.sections.push({ title: `Section ${state.sections.length + 1}`, fields: [] }); rerender(); }
+    if (action === 'remove-section') { state.sections.splice(si, 1); rerender(); }
+  };
+
+  el.oninput = (e) => {
+    const t = e.target;
+    const action = t.dataset.action;
+    if (!action) return;
+    const si = Number(t.dataset.s);
+    const fi = Number(t.dataset.f);
+    if (action === 'section-title') state.sections[si].title = t.value;
+    if (action === 'field-label') {
+      const f = state.sections[si].fields[fi];
+      const wasAuto = !f.key || f.key === slugKey(f.label);
+      f.label = t.value;
+      if (wasAuto) { f.key = slugKey(t.value); const keyInput = el.querySelector(`[data-action="field-key"][data-s="${si}"][data-f="${fi}"]`); if (keyInput) keyInput.value = f.key; }
+    }
+    if (action === 'field-key') state.sections[si].fields[fi].key = t.value;
+    if (action === 'field-type') { state.sections[si].fields[fi].type = t.value; rerender(); return; }
+    if (action === 'field-required') state.sections[si].fields[fi].required = t.checked;
+    if (action === 'field-options') state.sections[si].fields[fi].optionsText = t.value;
+    if (action === 'field-min') state.sections[si].fields[fi].min = t.value;
+    if (action === 'field-max') state.sections[si].fields[fi].max = t.value;
+    if (action === 'field-placeholder') state.sections[si].fields[fi].placeholder = t.value;
+    onChange && onChange();
+  };
+}
+
+function buildDefinitionFromBuilder(state, formTitle) {
+  return {
+    title: formTitle || state.title || 'Form',
+    version: 1,
+    sections: state.sections.map((s) => ({
+      title: s.title || 'Section',
+      fields: s.fields.map((f, idx) => {
+        const key = (f.key || slugKey(f.label) || `field_${idx + 1}`).trim();
+        const field = {
+          key,
+          label: (f.label || key).trim(),
+          type: f.type || 'text',
+          required: !!f.required,
+        };
+        if (f.placeholder) field.placeholder = f.placeholder;
+        if (f.type === 'select' || f.type === 'radio') {
+          field.options = String(f.optionsText || '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean)
+            .map((x) => ({ label: x, value: slugKey(x) || x }));
+        }
+        if ((f.type === 'number' || f.type === 'decimal') && (f.min !== '' || f.max !== '')) {
+          field.validation = {};
+          if (f.min !== '' && f.min !== undefined) field.validation.min = Number(f.min);
+          if (f.max !== '' && f.max !== undefined) field.validation.max = Number(f.max);
+        }
+        return field;
+      }),
+    })),
+  };
+}
+
 /* ---------------------------------- Forms --------------------------------- */
 async function newFormPage({ params }) {
   const user = authGuard(); if (!user) return;
   const projectId = params.projectId;
-  setApp(shell(`${pageTitle('New form', 'Create a dynamic form for this project.')}
-    <div class="card p-6 max-w-3xl">
-      <form id="form-create" class="space-y-4">
-        <div><label class="label">Title</label><input class="input" name="title" required placeholder="e.g. Household Registration" /></div>
-        <div><label class="label">Description</label><textarea class="input" name="description" rows="2"></textarea></div>
-        <div>
-          <label class="label">Initial definition (JSON)</label>
-          <p class="text-xs text-slate-500 mb-2">Defines sections/fields. You can edit later and publish a new version.</p>
-          <textarea class="input font-mono text-xs" name="definition" id="definition" rows="18"></textarea>
-        </div>
-        <div id="form-create-error" class="hidden"></div>
-        <div class="flex gap-2"><button class="btn-primary" type="submit">Create form</button><a class="btn-secondary" href="#/projects/${esc(projectId)}">Cancel</a></div>
-      </form>
+  const builderState = normalizeDef({
+    title: 'New Form',
+    sections: [{ title: 'General', fields: [
+      { key: 'respondent_name', label: 'Respondent name', type: 'text', required: true },
+      { key: 'age', label: 'Age', type: 'number', required: true, validation: { min: 0, max: 120 } },
+      { key: 'consent', label: 'Consent given?', type: 'boolean', required: true },
+    ]}]
+  });
+
+  setApp(shell(`${pageTitle('New form', 'Build your form by adding fields. No JSON editing needed.')}
+    <div class="grid gap-6 lg:grid-cols-2">
+      <div class="card p-6">
+        <form id="form-create" class="space-y-4">
+          <div><label class="label">Form title</label><input class="input" name="title" id="form-title" required placeholder="e.g. Household Registration" /></div>
+          <div><label class="label">Description</label><textarea class="input" name="description" rows="2"></textarea></div>
+          <div class="border-t pt-4">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-semibold text-slate-900">Fields</h3>
+                <p class="text-xs text-slate-500">Add fields and choose their type. The form definition is generated for you.</p>
+              </div>
+            </div>
+            <div id="builder-host"></div>
+          </div>
+          <div id="form-create-error" class="hidden"></div>
+          <div class="flex gap-2"><button class="btn-primary" type="submit">Create form</button><a class="btn-secondary" href="#/projects/${esc(projectId)}">Cancel</a></div>
+        </form>
+      </div>
+      <div class="card p-6">
+        <h3 class="font-semibold text-slate-900 mb-1">Live preview</h3>
+        <p class="text-xs text-slate-500 mb-4">This is how the form will look to investigators.</p>
+        <div id="builder-preview" class="space-y-4"></div>
+        <details class="mt-6">
+          <summary class="text-xs text-slate-500 cursor-pointer">Show generated JSON (read-only)</summary>
+          <pre id="builder-json" class="mt-2 text-xs bg-slate-50 border rounded-md p-3 overflow-auto max-h-64"></pre>
+        </details>
+      </div>
     </div>`));
   bindLogout();
-  const sample = {
-    title: 'New Form',
-    version: 1,
-    sections: [
-      {
-        title: 'General',
-        fields: [
-          { key: 'respondent_name', label: 'Respondent name', type: 'text', required: true },
-          { key: 'age', label: 'Age', type: 'number', required: true, validation: { min: 0, max: 120 } },
-          { key: 'consent', label: 'Consent given?', type: 'boolean', required: true }
-        ]
-      }
-    ]
+
+  const refreshPreview = () => {
+    const title = document.getElementById('form-title').value || 'New Form';
+    const def = buildDefinitionFromBuilder(builderState, title);
+    document.getElementById('builder-preview').innerHTML = renderDefinition(def);
+    document.getElementById('builder-json').textContent = JSON.stringify(def, null, 2);
   };
-  document.getElementById('definition').value = JSON.stringify(sample, null, 2);
+
+  renderBuilder(builderState, 'builder-host');
+  bindBuilder(builderState, 'builder-host', refreshPreview);
+  document.getElementById('form-title').addEventListener('input', refreshPreview);
+  refreshPreview();
+
   document.getElementById('form-create').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('form-create-error'); errEl.classList.add('hidden');
     const fd = new FormData(e.currentTarget);
-    let definition;
-    try { definition = JSON.parse(fd.get('definition')); }
-    catch (err) { errEl.className=''; errEl.innerHTML = errorBox('Definition must be valid JSON.'); return; }
+    const title = String(fd.get('title') || '').trim();
+    const definition = buildDefinitionFromBuilder(builderState, title);
+    // basic client-side validation
+    const allFields = definition.sections.flatMap(s => s.fields);
+    if (allFields.length === 0) { errEl.className=''; errEl.innerHTML = errorBox('Add at least one field.'); return; }
+    const keys = allFields.map(f => f.key);
+    if (new Set(keys).size !== keys.length) { errEl.className=''; errEl.innerHTML = errorBox('Field keys must be unique.'); return; }
+    if (allFields.some(f => !f.label)) { errEl.className=''; errEl.innerHTML = errorBox('Every field needs a label.'); return; }
     try {
       const data = await api.post('/api/forms', {
         project_id: projectId,
-        title: fd.get('title'),
+        title,
         description: fd.get('description'),
         definition,
       });
@@ -594,41 +817,51 @@ function collectAnswers(definition, formEl) {
 
 async function formDetailPage({ params }) {
   const user = authGuard(); if (!user) return;
-  setApp(shell(`${pageTitle('Form', 'View definition, publish, and collect data.')}<div id="form-detail">${loading()}</div>`));
+  setApp(shell(`${pageTitle('Form', 'Build fields, publish versions, and collect data.')}<div id="form-detail">${loading()}</div>`));
   bindLogout();
   try {
     const { form } = await api.get(`/api/forms/${params.id}`);
     const latest = form.latestVersion || (form.versions && form.versions[0]) || null;
-    const def = latest?.definition || { title: form.title, sections: [] };
+    const def = latest?.definition || { title: form.title, sections: [{ title: 'General', fields: [] }] };
+    const builderState = normalizeDef(def);
+
     document.getElementById('form-detail').innerHTML = `
-      <div class="grid gap-6 lg:grid-cols-2">
-        <div class="card p-6">
-          <div class="flex items-start justify-between gap-3 mb-4">
-            <div>
-              <h2 class="text-xl font-semibold text-slate-900">${esc(form.title)}</h2>
-              <p class="text-sm text-slate-600 mt-1">${esc(form.description || 'No description')}</p>
-              <p class="text-xs text-slate-500 mt-2">Status: ${esc(form.status)} · Latest v${esc(latest?.version_number || '-')} · Published v${esc(form.publishedVersion?.version_number || 'none')}</p>
-            </div>
-            ${badge(form.status, form.status === 'published' ? 'green' : 'slate')}
+      <div class="card p-6 mb-6">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-semibold text-slate-900">${esc(form.title)}</h2>
+            <p class="text-sm text-slate-600 mt-1">${esc(form.description || 'No description')}</p>
+            <p class="text-xs text-slate-500 mt-2">Status: ${esc(form.status)} · Latest v${esc(latest?.version_number || '-')} · Published v${esc(form.publishedVersion?.version_number || 'none')}</p>
           </div>
-          <div class="flex flex-wrap gap-2 mb-4">
+          <div class="flex gap-2">
             <a class="btn-secondary" href="#/projects/${esc(form.project_id)}">Back to project</a>
             <button class="btn-primary" id="publish-btn" ${latest ? '' : 'disabled'}>Publish latest version</button>
           </div>
-          <h3 class="font-semibold text-slate-900 mb-2">New version (JSON definition)</h3>
-          <p class="text-xs text-slate-500 mb-2">Saving a new version preserves old versions (immutability for published versions is enforced by workflow/policy).</p>
-          <textarea id="new-def" class="input font-mono text-xs" rows="16">${esc(JSON.stringify(def, null, 2))}</textarea>
-          <div class="mt-3 flex gap-2">
-            <button class="btn-secondary" id="save-version-btn">Save as new version</button>
+        </div>
+      </div>
+
+      <div class="grid gap-6 lg:grid-cols-2">
+        <div class="card p-6">
+          <div class="mb-4">
+            <h3 class="font-semibold text-slate-900">Form builder</h3>
+            <p class="text-xs text-slate-500 mt-1">Add fields and choose a type. Saving creates a new version (old versions stay intact).</p>
+          </div>
+          <div id="builder-host"></div>
+          <div class="mt-4 flex gap-2">
+            <button class="btn-primary" id="save-version-btn">Save as new version</button>
           </div>
           <div id="form-action-msg" class="mt-3"></div>
+          <details class="mt-4">
+            <summary class="text-xs text-slate-500 cursor-pointer">Show generated JSON (read-only)</summary>
+            <pre id="builder-json" class="mt-2 text-xs bg-slate-50 border rounded-md p-3 overflow-auto max-h-64"></pre>
+          </details>
         </div>
 
         <div class="card p-6">
           <h3 class="font-semibold text-slate-900 mb-1">Preview / Collect</h3>
-          <p class="text-xs text-slate-500 mb-4">Renders the latest version definition. Submitting creates a real submission (online). Offline queueing comes in Phase 4/5.</p>
+          <p class="text-xs text-slate-500 mb-4">Live preview of the form you are building. Submitting saves a real record (online).</p>
           <form id="preview-form" class="space-y-4">
-            ${renderDefinition(def)}
+            <div id="preview-host"></div>
             <div id="submit-msg" class="hidden"></div>
             <button class="btn-primary" type="submit">Submit (online)</button>
           </form>
@@ -652,12 +885,26 @@ async function formDetailPage({ params }) {
         </div>
       </div>`;
 
+    const refreshPreview = () => {
+      const definition = buildDefinitionFromBuilder(builderState, form.title);
+      document.getElementById('preview-host').innerHTML = renderDefinition(definition);
+      document.getElementById('builder-json').textContent = JSON.stringify(definition, null, 2);
+      return definition;
+    };
+
+    renderBuilder(builderState, 'builder-host');
+    bindBuilder(builderState, 'builder-host', refreshPreview);
+    refreshPreview();
+
     const msg = document.getElementById('form-action-msg');
     document.getElementById('save-version-btn').addEventListener('click', async () => {
       msg.innerHTML = '';
-      let definition;
-      try { definition = JSON.parse(document.getElementById('new-def').value); }
-      catch { msg.innerHTML = errorBox('Invalid JSON definition.'); return; }
+      const definition = buildDefinitionFromBuilder(builderState, form.title);
+      const allFields = definition.sections.flatMap(s => s.fields);
+      if (allFields.length === 0) { msg.innerHTML = errorBox('Add at least one field.'); return; }
+      const keys = allFields.map(f => f.key);
+      if (new Set(keys).size !== keys.length) { msg.innerHTML = errorBox('Field keys must be unique.'); return; }
+      if (allFields.some(f => !f.label)) { msg.innerHTML = errorBox('Every field needs a label.'); return; }
       try {
         await api.post(`/api/forms/${form.id}/versions`, { definition });
         msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">New version saved.</div>`;
@@ -677,10 +924,12 @@ async function formDetailPage({ params }) {
 
     document.getElementById('preview-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const formEl = e.currentTarget;
       const submitMsg = document.getElementById('submit-msg');
       submitMsg.classList.add('hidden');
+      const definition = buildDefinitionFromBuilder(builderState, form.title);
       try {
-        const answers = collectAnswers(def, e.currentTarget);
+        const answers = collectAnswers(definition, formEl);
         const payload = {
           client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
           project_id: form.project_id,
@@ -694,7 +943,7 @@ async function formDetailPage({ params }) {
         await api.post('/api/submissions', payload);
         submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
         submitMsg.textContent = 'Submission saved to server.';
-        e.currentTarget.reset();
+        formEl.reset();
       } catch (err) {
         submitMsg.className = ''; submitMsg.innerHTML = errorBox(err.message);
       }
