@@ -155,9 +155,10 @@ async function registerPage() {
   if (store.getUser()) { navigate('/dashboard'); return; }
   setApp(`
     <div class="max-w-md mx-auto">
-      ${pageTitle('Create account', 'Register to start building projects and forms.')}
+      ${pageTitle('Create account', 'Create a user account. Add an organization name if you are registering as an organization manager.')}
       <div class="card p-6">
         <form id="register-form" class="space-y-4">
+          <div><label class="label" for="organization_name">Organization name (optional)</label><input class="input" id="organization_name" name="organization_name" placeholder="e.g. ACME Research" /><p class="mt-1 text-xs text-slate-500">If provided, an organization is created and this account becomes its owner/manager.</p></div>
           <div class="grid grid-cols-2 gap-3">
             <div><label class="label" for="first_name">First name</label><input class="input" id="first_name" name="first_name" required /></div>
             <div><label class="label" for="last_name">Last name</label><input class="input" id="last_name" name="last_name" required /></div>
@@ -177,8 +178,10 @@ async function registerPage() {
     const errEl = document.getElementById('register-error');
     errEl.classList.add('hidden');
     const fd = new FormData(e.currentTarget);
+    const payload = Object.fromEntries(fd.entries());
+    if (!payload.organization_name) delete payload.organization_name;
     try {
-      const data = await api.post('/api/auth/register', Object.fromEntries(fd.entries()));
+      const data = await api.post('/api/auth/register', payload);
       store.setSession(data);
       updateNav();
       navigate('/dashboard');
@@ -196,10 +199,11 @@ async function dashboardPage() {
     <div class="mt-8 grid gap-6 lg:grid-cols-2">
       <div class="card p-6"><h2 class="font-semibold text-slate-900 mb-3">Quick actions</h2>
         <div class="flex flex-wrap gap-2">
-          <a class="btn-primary" href="#/organizations/new">New organization</a>
-          <a class="btn-secondary" href="#/projects/new">New project</a>
+          <a class="btn-primary" href="#/projects/new">New project</a>
+          <a class="btn-secondary" href="#/organizations/new">New organization</a>
           <a class="btn-secondary" href="#/status">System status</a>
         </div>
+        <p class="mt-3 text-xs text-slate-500">Organization owners/admins can create and manage projects for their organization.</p>
       </div>
       <div class="card p-6"><h2 class="font-semibold text-slate-900 mb-3">Account</h2>
         <dl class="text-sm space-y-2">

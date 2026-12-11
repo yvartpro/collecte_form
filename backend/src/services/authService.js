@@ -1,7 +1,7 @@
 import { Op } from 'sequelize';
 import db from '../models/index.js';
 import ApiError from '../utils/ApiError.js';
-import { newId } from '../utils/ids.js';
+import { newId, slugify } from '../utils/ids.js';
 import { hashPassword, verifyPassword } from '../utils/crypto.js';
 import { signAccessToken } from '../utils/jwt.js';
 
@@ -12,7 +12,17 @@ function safeUser(user) {
   return rest;
 }
 
-export async function register({ first_name, last_name, email, phone, password }) {
+async function uniqueOrgSlug(base) {
+  const root = slugify(base) || `org-${Date.now()}`;
+  let candidate = root;
+  let n = 1;
+  while (await db.Organization.findOne({ where: { slug: candidate } })) {
+    candidate = `${root}-${n++}`;
+  }
+  return candidate;
+}
+
+export async function register({ first_name, last_name, email, phone, password, organization_name }) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
   if (!first_name || !last_name || !normalizedEmail || !password) {
     throw new ApiError(400, 'first_name, last_name, email and password are required');
@@ -26,19 +36,44 @@ export async function register({ first_name, last_name, email, phone, password }
     throw new ApiError(409, 'An account with this email already exists');
   }
 
-  const user = await db.User.create({
-    id: newId(),
-    uuid: newId(),
-    first_name: String(first_name).trim(),
-    last_name: String(last_name).trim(),
-    email: normalizedEmail,
-    phone: phone ? String(phone).trim() : null,
-    password_hash: await hashPassword(password),
-    status: 'active',
+  const result = await db.sequelize.transaction(async (t) => {
+    const user = await db.User.create({
+      id: newId(),
+      uuid: newId(),
+      first_name: String(first_name).trim(),
+      last_name: String(last_name).trim(),
+      email: normalizedEmail,
+      phone: phone ? String(phone).trim() : null,
+      password_hash: await hashPassword(password),
+      status: 'active',
+    }, { transaction: t });
+
+    let organization = null;
+    if (organization_name && String(organization_name).trim()) {
+      organization = await db.Organization.create({
+        id: newId(),
+        uuid: newId(),
+        name: String(organization_name).trim(),
+        slug: await uniqueOrgSlug(organization_name),
+        description: null,
+        created_by: user.id,
+      }, { transaction: t });
+
+      await db.OrganizationMember.create({
+        id: newId(),
+        organization_id: organization.id,
+        user_id: user.id,
+        role: 'owner',
+        status: 'active',
+        joined_at: new Date(),
+      }, { transaction: t });
+    }
+
+    return { user, organization };
   });
 
-  const token = signAccessToken({ sub: user.id, email: user.email });
-  return { user: safeUser(user), token };
+  const token = signAccessToken({ sub: result.user.id, email: result.user.email });
+  return { user: safeUser(result.user), organization: result.organization, token };
 }
 
 export async function login({ email, password }) {
