@@ -815,6 +815,41 @@ function collectAnswers(definition, formEl) {
   return answers;
 }
 
+function formatAnswerValue(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+function renderAnswersTable(submissions, definition) {
+  if (!submissions.length) return `<p class="text-sm text-slate-500">No submissions yet.</p>`;
+  const fields = (definition?.sections || []).flatMap(s => s.fields || []);
+  const cols = fields.length ? fields : Object.keys(submissions[0].answers || {}).map(k => ({ key: k, label: k }));
+  return `
+    <div class="overflow-x-auto">
+      <table class="min-w-full text-sm">
+        <thead>
+          <tr class="text-left text-slate-500 border-b">
+            <th class="py-2 pr-4">When</th>
+            <th class="py-2 pr-4">By</th>
+            ${cols.map(c => `<th class="py-2 pr-4">${esc(c.label || c.key)}</th>`).join('')}
+            <th class="py-2">Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${submissions.map(s => `
+            <tr class="border-b last:border-0 align-top">
+              <td class="py-2 pr-4 text-slate-600 whitespace-nowrap">${esc(fmtDate(s.collected_at || s.created_at))}</td>
+              <td class="py-2 pr-4 text-slate-600">${esc(s.submitter?.email || '—')}</td>
+              ${cols.map(c => `<td class="py-2 pr-4 text-slate-800">${esc(formatAnswerValue(s.answers ? s.answers[c.key] : undefined))}</td>`).join('')}
+              <td class="py-2">${badge(s.status, s.status === 'submitted' ? 'green' : 'slate')}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>`;
+}
+
 async function formDetailPage({ params }) {
   const user = authGuard(); if (!user) return;
   setApp(shell(`${pageTitle('Form', 'Build fields, publish versions, and collect data.')}<div id="form-detail">${loading()}</div>`));
@@ -869,6 +904,15 @@ async function formDetailPage({ params }) {
       </div>
 
       <div class="card p-6 mt-6">
+        <div class="flex items-center justify-between gap-3 mb-3">
+          <h3 class="font-semibold text-slate-900">Collected submissions</h3>
+          <button class="btn-secondary" id="refresh-subs-btn" type="button">Refresh</button>
+        </div>
+        <p class="text-xs text-slate-500 mb-4">Data saved by investigators for this form (visible to organization/project managers).</p>
+        <div id="form-submissions">${loading('Loading submissions...')}</div>
+      </div>
+
+      <div class="card p-6 mt-6">
         <h3 class="font-semibold text-slate-900 mb-3">Versions</h3>
         <div class="overflow-x-auto">
           <table class="min-w-full text-sm">
@@ -884,6 +928,19 @@ async function formDetailPage({ params }) {
           </table>
         </div>
       </div>`;
+
+    const loadSubmissions = async () => {
+      const host = document.getElementById('form-submissions');
+      if (!host) return;
+      host.innerHTML = loading('Loading submissions...');
+      try {
+        const data = await api.get(`/api/submissions/project/${form.project_id}?form_id=${encodeURIComponent(form.id)}`);
+        const defNow = buildDefinitionFromBuilder(builderState, form.title);
+        host.innerHTML = renderAnswersTable(data.submissions || [], defNow);
+      } catch (err) {
+        host.innerHTML = errorBox(err.message);
+      }
+    };
 
     const refreshPreview = () => {
       const definition = buildDefinitionFromBuilder(builderState, form.title);
@@ -942,12 +999,16 @@ async function formDetailPage({ params }) {
         };
         await api.post('/api/submissions', payload);
         submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
-        submitMsg.textContent = 'Submission saved to server.';
+        submitMsg.textContent = 'Submission saved.';
         formEl.reset();
+        loadSubmissions();
       } catch (err) {
         submitMsg.className = ''; submitMsg.innerHTML = errorBox(err.message);
       }
     });
+
+    document.getElementById('refresh-subs-btn').addEventListener('click', loadSubmissions);
+    loadSubmissions();
   } catch (err) {
     document.getElementById('form-detail').innerHTML = errorBox(err.message);
   }
