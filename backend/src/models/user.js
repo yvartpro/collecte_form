@@ -9,6 +9,7 @@ export default (sequelize, DataTypes) => {
       email: { type: DataTypes.STRING(190), allowNull: false, unique: true, validate: { isEmail: true } },
       phone: { type: DataTypes.STRING(40), allowNull: true },
       password_hash: { type: DataTypes.STRING(255), allowNull: false },
+      role: { type: DataTypes.ENUM('user', 'admin'), allowNull: false, defaultValue: 'user' },
       status: { type: DataTypes.ENUM('active', 'inactive', 'suspended'), allowNull: false, defaultValue: 'active' },
       email_verified_at: { type: DataTypes.DATE, allowNull: true },
       last_login_at: { type: DataTypes.DATE, allowNull: true },

@@ -39,6 +39,11 @@ export async function createOrganization({ name, description }, actorUserId) {
 }
 
 export async function listOrganizationsForUser(userId) {
+  const user = await db.User.findByPk(userId);
+  if (user?.role === 'admin') {
+    const orgs = await db.Organization.findAll({ order: [['created_at', 'DESC']] });
+    return orgs.map((org) => ({ ...org.toJSON(), membership: { role: 'administrator', status: 'active' } }));
+  }
   const memberships = await db.OrganizationMember.findAll({
     where: { user_id: userId, status: 'active' },
     include: [{ model: db.Organization, as: 'organization' }],
@@ -57,12 +62,16 @@ export async function getOrganizationForUser(orgId, userId) {
     ],
   });
   if (!org) throw new ApiError(404, 'Organization not found');
+  const user = await db.User.findByPk(userId);
+  if (user?.role === 'admin') return { org, membership: { role: 'administrator', status: 'active' } };
   const membership = org.members.find((m) => m.user_id === userId && m.status === 'active');
   if (!membership) throw new ApiError(403, 'You do not have access to this organization');
   return { org, membership };
 }
 
 export async function assertOrgRole(orgId, userId, allowedRoles) {
+  const user = await db.User.findByPk(userId);
+  if (user?.role === 'admin') return { role: 'administrator', status: 'active' };
   const member = await db.OrganizationMember.findOne({
     where: { organization_id: orgId, user_id: userId, status: 'active' },
   });

@@ -4,7 +4,7 @@ export default (sequelize, DataTypes) => {
     {
       id: { type: DataTypes.CHAR(36), primaryKey: true },
       uuid: { type: DataTypes.CHAR(36), allowNull: false, unique: true },
-      organization_id: { type: DataTypes.CHAR(36), allowNull: false },
+      organization_id: { type: DataTypes.CHAR(36), allowNull: true },
       owner_id: { type: DataTypes.CHAR(36), allowNull: false },
       name: { type: DataTypes.STRING(200), allowNull: false },
       description: { type: DataTypes.TEXT, allowNull: true },

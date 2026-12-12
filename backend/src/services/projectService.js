@@ -4,15 +4,17 @@ import { newId } from '../utils/ids.js';
 import { assertOrgRole } from './organizationService.js';
 
 export async function createProject({ organization_id, name, description, objectives, status, start_date, end_date }, actorUserId) {
-  if (!organization_id) throw new ApiError(400, 'organization_id is required');
   if (!name || !String(name).trim()) throw new ApiError(400, 'Project name is required');
-  await assertOrgRole(organization_id, actorUserId, ['owner', 'administrator', 'researcher']);
+  const actor = await db.User.findByPk(actorUserId);
+  const memberships = await db.OrganizationMember.count({ where: { user_id: actorUserId, status: 'active' } });
+  if (organization_id) await assertOrgRole(organization_id, actorUserId, ['owner', 'administrator', 'researcher']);
+  else if (actor?.role !== 'admin' && memberships > 0) throw new ApiError(403, 'Choose one of your organizations for this project');
 
   return db.sequelize.transaction(async (t) => {
     const project = await db.Project.create({
       id: newId(),
       uuid: newId(),
-      organization_id,
+      organization_id: organization_id || null,
       owner_id: actorUserId,
       name: String(name).trim(),
       description: description || null,
@@ -41,15 +43,17 @@ async function getMembership(projectId, userId) {
 export async function assertProjectAccess(projectId, userId, allowedRoles = null) {
   const project = await db.Project.findByPk(projectId);
   if (!project) throw new ApiError(404, 'Project not found');
+  const actor = await db.User.findByPk(userId);
+  if (actor?.role === 'admin') return { project, orgMember: null, projectMember: null };
 
   // Org owner/admin also has access.
-  const orgMember = await db.OrganizationMember.findOne({
+  const orgMember = project.organization_id ? await db.OrganizationMember.findOne({
     where: { organization_id: project.organization_id, user_id: userId, status: 'active' },
-  });
+  }) : null;
   const isOrgAdmin = orgMember && ['owner', 'administrator'].includes(orgMember.role);
   const projectMember = await getMembership(projectId, userId);
 
-  if (!orgMember && !projectMember) throw new ApiError(403, 'You do not have access to this project');
+  if (!orgMember && !projectMember && project.owner_id !== userId) throw new ApiError(403, 'You do not have access to this project');
 
   if (allowedRoles) {
     const allowed = new Set(allowedRoles);
@@ -67,6 +71,11 @@ export async function assertProjectAccess(projectId, userId, allowedRoles = null
 }
 
 export async function listProjectsForUser(userId, { organization_id } = {}) {
+  const actor = await db.User.findByPk(userId);
+  if (actor?.role === 'admin') {
+    const where = organization_id ? { organization_id } : {};
+    return db.Project.findAll({ where, order: [['created_at', 'DESC']], include: [{ model: db.Organization, as: 'organization', attributes: ['id', 'name', 'slug'] }] });
+  }
   // Projects where user is a project member or an org member.
   const orgMemberships = await db.OrganizationMember.findAll({
     where: { user_id: userId, status: 'active' },
@@ -87,6 +96,7 @@ export async function listProjectsForUser(userId, { organization_id } = {}) {
     where[Op.or] = [
       { id: projectIds.length ? projectIds : '__none__' },
       { organization_id: orgIds.length ? orgIds : '__none__' },
+      ...(orgIds.length === 0 ? [{ owner_id: userId, organization_id: null }] : []),
     ];
   }
 
@@ -131,8 +141,8 @@ export async function addProjectMember(projectId, actorUserId, { user_id, email,
   if (!user) throw new ApiError(404, 'User not found');
 
   // Ensure target is in the same org (or add them as investigator member).
-  const orgMember = await db.OrganizationMember.findOne({ where: { organization_id: project.organization_id, user_id: user.id } });
-  if (!orgMember) {
+  const orgMember = project.organization_id ? await db.OrganizationMember.findOne({ where: { organization_id: project.organization_id, user_id: user.id } }) : null;
+  if (project.organization_id && !orgMember) {
     await db.OrganizationMember.create({
       id: newId(),
       organization_id: project.organization_id,

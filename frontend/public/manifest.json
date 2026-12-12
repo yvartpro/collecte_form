@@ -1,18 +1,18 @@
 {
-  "name": "Collecte — Data Collection Platform",
-  "short_name": "Collecte",
-  "description": "Offline-first dynamic data collection platform for surveys, registrations, and field assessments.",
+  "name": "Giraso - Collect",
+  "short_name": "Giraso Collect",
+  "description": "Giraso Collect — offline-first data collection for surveys, registrations, and field assessments.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#f8fafc",
-  "theme_color": "#1d4ed8",
+  "theme_color": "#1b4332",
   "orientation": "portrait-primary",
   "icons": [
     {
-      "src": "/assets/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
+      "src": "/android-chrome-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

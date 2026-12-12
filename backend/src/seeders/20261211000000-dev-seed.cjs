@@ -23,6 +23,7 @@ module.exports = {
       email: 'admin@collect.com',
       phone: null,
       password_hash: passwordHash,
+      role: 'admin',
       status: 'active',
       email_verified_at: now,
       last_login_at: null,
@@ -141,6 +142,6 @@ module.exports = {
     await queryInterface.bulkDelete('forms', { title: 'Household Registration' }, {});
     await queryInterface.bulkDelete('projects', { name: 'Demo Household Survey' }, {});
     await queryInterface.bulkDelete('organizations', { slug: 'demo-organization' }, {});
-    await queryInterface.bulkDelete('users', { email: 'admin@collecte.local' }, {});
+    await queryInterface.bulkDelete('users', { email: 'admin@collect.com' }, {});
   },
 };

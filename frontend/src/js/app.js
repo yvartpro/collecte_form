@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { store } from './store.js';
 import { addRoute, setNotFound, startRouter, navigate } from './router.js';
-import { esc, setApp, pageTitle, loading, errorBox, fmtDate, badge } from './ui.js';
+import { esc, setApp, pageTitle, loading, errorBox, fmtDate, badge, setPending } from './ui.js';
 
 const APP_VERSION = '0.1.0';
 
@@ -37,6 +37,7 @@ function shell(content) {
         <a class="btn-secondary" href="#/dashboard">Dashboard</a>
         <a class="btn-secondary" href="#/organizations">Organizations</a>
         <a class="btn-secondary" href="#/projects">Projects</a>
+        ${user.role === 'admin' ? '<span class="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Platform admin</span>' : ''}
         <span class="ml-auto text-slate-500">Signed in as ${esc(user.email)}</span>
         <button id="logout-btn" class="btn-secondary">Logout</button>
       </div>
@@ -61,7 +62,7 @@ async function homePage() {
   updateNav();
   setApp(document.getElementById('landing-template')?.innerHTML || `
     <div class="py-10">
-      <h1 class="text-3xl font-bold text-slate-900">Collecte</h1>
+      <h1 class="text-3xl font-bold text-slate-900">Giraso - Collect</h1>
       <p class="mt-2 text-slate-600">Offline-first data collection platform.</p>
       <div class="mt-6 flex gap-3">
         <a class="btn-primary" href="#/register">Get started</a>
@@ -74,7 +75,7 @@ async function homePage() {
   setApp(`
     <div class="py-12 sm:py-16">
       <div class="max-w-2xl">
-        <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Offline-first PWA</p>
+        <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Giraso · Field data</p>
         <h1 class="mt-3 text-3xl sm:text-4xl font-bold tracking-tight text-slate-900">
           Collect data anywhere. <span class="text-brand-600">Sync when you're back.</span>
         </h1>
@@ -138,6 +139,8 @@ async function loginPage() {
     e.preventDefault();
     const errEl = document.getElementById('login-error');
     errEl.classList.add('hidden');
+    const submitButton = e.currentTarget.querySelector('[type="submit"]');
+    setPending(submitButton, true, 'Signing in...');
     const fd = new FormData(e.currentTarget);
     try {
       const data = await api.post('/api/auth/login', { email: fd.get('email'), password: fd.get('password') });
@@ -147,6 +150,7 @@ async function loginPage() {
     } catch (err) {
       errEl.className = '';
       errEl.innerHTML = errorBox(err.message);
+      setPending(submitButton, false);
     }
   });
 }
@@ -180,6 +184,8 @@ async function registerPage() {
     const fd = new FormData(e.currentTarget);
     const payload = Object.fromEntries(fd.entries());
     if (!payload.organization_name) delete payload.organization_name;
+    const submitButton = e.currentTarget.querySelector('[type="submit"]');
+    setPending(submitButton, true, 'Creating account...');
     try {
       const data = await api.post('/api/auth/register', payload);
       store.setSession(data);
@@ -188,6 +194,7 @@ async function registerPage() {
     } catch (err) {
       errEl.className = '';
       errEl.innerHTML = errorBox(err.message);
+      setPending(submitButton, false);
     }
   });
 }
@@ -203,7 +210,7 @@ async function dashboardPage() {
           <a class="btn-secondary" href="#/organizations/new">New organization</a>
           <a class="btn-secondary" href="#/status">System status</a>
         </div>
-        <p class="mt-3 text-xs text-slate-500">Organization owners/admins can create and manage projects for their organization.</p>
+        <p class="mt-3 text-xs text-slate-500">${user.role === 'admin' ? 'Platform admins can access every organization and project.' : 'Manage projects in your organizations, or create personal projects when you are not part of an organization.'}</p>
       </div>
       <div class="card p-6"><h2 class="font-semibold text-slate-900 mb-3">Account</h2>
         <dl class="text-sm space-y-2">
@@ -281,12 +288,15 @@ async function newOrganizationPage() {
     e.preventDefault();
     const errEl = document.getElementById('org-error');
     errEl.classList.add('hidden');
+    const submitButton = e.currentTarget.querySelector('[type="submit"]');
+    setPending(submitButton, true, 'Creating organization...');
     try {
       const body = Object.fromEntries(new FormData(e.currentTarget).entries());
       const data = await api.post('/api/organizations', body);
       navigate(`/organizations/${data.organization.id}`);
     } catch (err) {
       errEl.className = ''; errEl.innerHTML = errorBox(err.message);
+      setPending(submitButton, false);
     }
   });
 }
@@ -341,7 +351,7 @@ async function projectsPage() {
     const { projects } = await api.get('/api/projects');
     const el = document.getElementById('project-list');
     if (!projects.length) {
-      el.innerHTML = `<div class="card p-6 text-slate-600">No projects yet. Create one inside an organization.</div>`;
+      el.innerHTML = `<div class="card p-6 text-slate-600">No projects yet. Create one in an organization, or create a personal project if you are not part of one.</div>`;
       return;
     }
     el.innerHTML = `<div class="grid gap-4 sm:grid-cols-2">${projects.map(p => `
@@ -349,7 +359,7 @@ async function projectsPage() {
         <div class="flex items-start justify-between gap-3">
           <div>
             <h3 class="font-semibold text-slate-900">${esc(p.name)}</h3>
-            <p class="mt-1 text-sm text-slate-500">${esc(p.organization?.name || '')}</p>
+            <p class="mt-1 text-sm text-slate-500">${esc(p.organization?.name || 'Personal project')}</p>
             <p class="mt-2 text-sm text-slate-600">${esc(p.description || 'No description')}</p>
           </div>
           ${badge(p.status, p.status === 'active' ? 'green' : p.status === 'draft' ? 'slate' : 'amber')}
@@ -362,21 +372,17 @@ async function projectsPage() {
 
 async function newProjectPage() {
   const user = authGuard(); if (!user) return;
-  setApp(shell(`${pageTitle('New project', 'Create a project under an organization.')}
+  setApp(shell(`${pageTitle('New project', 'Choose an organization or create a personal project.')}
     <div class="card p-6 max-w-xl"><div id="project-form-wrap">${loading('Loading organizations...')}</div></div>`));
   bindLogout();
   try {
     const { organizations } = await api.get('/api/organizations');
-    if (!organizations.length) {
-      document.getElementById('project-form-wrap').innerHTML = `<p class="text-slate-600">You need an organization first. <a class="text-brand-600 underline" href="#/organizations/new">Create one</a>.</p>`;
-      return;
-    }
     const preselect = new URLSearchParams((location.hash.split('?')[1] || '')).get('organization_id') || '';
     document.getElementById('project-form-wrap').innerHTML = `
       <form id="project-form" class="space-y-4">
         <div><label class="label">Organization</label>
-          <select class="input" name="organization_id" required>
-            <option value="">Select an organization</option>
+          <select class="input" name="organization_id" ${organizations.length && user.role !== 'admin' ? 'required' : ''}>
+            ${user.role === 'admin' || organizations.length === 0 ? '<option value="">Personal project (no organization)</option>' : '<option value="" disabled>Select an organization</option>'}
             ${organizations.map(o => `<option value="${esc(o.id)}" ${o.id === preselect ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
           </select>
         </div>
@@ -400,10 +406,12 @@ async function newProjectPage() {
       const errEl = document.getElementById('project-error'); errEl.classList.add('hidden');
       const body = Object.fromEntries(new FormData(e.currentTarget).entries());
       Object.keys(body).forEach(k => { if (body[k] === '') body[k] = null; });
+      const submitButton = e.currentTarget.querySelector('[type="submit"]');
+      setPending(submitButton, true, 'Creating project...');
       try {
         const data = await api.post('/api/projects', body);
         navigate(`/projects/${data.project.id}`);
-      } catch (err) { errEl.className=''; errEl.innerHTML = errorBox(err.message); }
+      } catch (err) { errEl.className=''; errEl.innerHTML = errorBox(err.message); setPending(submitButton, false); }
     });
   } catch (err) {
     document.getElementById('project-form-wrap').innerHTML = errorBox(err.message);
@@ -770,6 +778,8 @@ async function newFormPage({ params }) {
     const keys = allFields.map(f => f.key);
     if (new Set(keys).size !== keys.length) { errEl.className=''; errEl.innerHTML = errorBox('Field keys must be unique.'); return; }
     if (allFields.some(f => !f.label)) { errEl.className=''; errEl.innerHTML = errorBox('Every field needs a label.'); return; }
+    const submitButton = e.currentTarget.querySelector('[type="submit"]');
+    setPending(submitButton, true, 'Creating form...');
     try {
       const data = await api.post('/api/forms', {
         project_id: projectId,
@@ -778,7 +788,7 @@ async function newFormPage({ params }) {
         definition,
       });
       navigate(`/forms/${data.form.id}`);
-    } catch (err) { errEl.className=''; errEl.innerHTML = errorBox(err.message); }
+    } catch (err) { errEl.className=''; errEl.innerHTML = errorBox(err.message); setPending(submitButton, false); }
   });
 }
 
@@ -1022,29 +1032,33 @@ async function formDetailPage({ params }) {
         refreshBuilderPreview();
 
         const msg = document.getElementById('form-action-msg');
-        document.getElementById('save-version-btn').addEventListener('click', async () => {
+        document.getElementById('save-version-btn').addEventListener('click', async (event) => {
           msg.innerHTML = '';
+          const actionButton = event.currentTarget;
           const definition = buildDefinitionFromBuilder(builderState, form.title);
           const allFields = definition.sections.flatMap(s => s.fields);
           if (allFields.length === 0) { msg.innerHTML = errorBox('Add at least one field.'); return; }
           const keys = allFields.map(f => f.key);
           if (new Set(keys).size !== keys.length) { msg.innerHTML = errorBox('Field keys must be unique.'); return; }
           if (allFields.some(f => !f.label)) { msg.innerHTML = errorBox('Every field needs a label.'); return; }
+          setPending(actionButton, true, 'Saving version...');
           try {
             await api.post(`/api/forms/${form.id}/versions`, { definition });
             msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">New version saved.</div>`;
             await formDetailPage({ params });
-          } catch (err) { msg.innerHTML = errorBox(err.message); }
+          } catch (err) { msg.innerHTML = errorBox(err.message); setPending(actionButton, false); }
         });
 
         const publishBtn = document.getElementById('publish-btn');
-        publishBtn.addEventListener('click', async () => {
+        publishBtn.addEventListener('click', async (event) => {
           msg.innerHTML = '';
+          const actionButton = event.currentTarget;
+          setPending(actionButton, true, 'Publishing...');
           try {
             await api.post(`/api/forms/${form.id}/versions/${latest.id}/publish`, {});
             msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">Version published.</div>`;
             await formDetailPage({ params });
-          } catch (err) { msg.innerHTML = errorBox(err.message); }
+          } catch (err) { msg.innerHTML = errorBox(err.message); setPending(actionButton, false); }
         });
       } else if (activeTab === 'submissions') {
         tabContent.innerHTML = renderSubmissionsTab();
@@ -1082,9 +1096,11 @@ async function formDetailPage({ params }) {
           e.preventDefault();
           const formEl = e.currentTarget;
           const submitMsg = document.getElementById('submit-msg');
+          const submitButton = formEl.querySelector('[type="submit"]');
           submitMsg.classList.add('hidden');
           if (!latest) { submitMsg.className=''; submitMsg.innerHTML = errorBox('This form has no version to submit against.'); return; }
           const defNow = buildDefinitionFromBuilder(builderState, form.title);
+          setPending(submitButton, true, 'Saving submission...');
           try {
             const answers = collectAnswers(defNow, formEl);
             const payload = {
@@ -1101,8 +1117,10 @@ async function formDetailPage({ params }) {
             submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
             submitMsg.textContent = 'Submission saved.';
             formEl.reset();
+            setPending(submitButton, false);
           } catch (err) {
             submitMsg.className = ''; submitMsg.innerHTML = errorBox(err.message);
+            setPending(submitButton, false);
           }
         });
       }
@@ -1145,7 +1163,7 @@ async function registerServiceWorker() {
   }
 }
 
-function init() {
+async function init() {
   document.getElementById('footer-year').textContent = String(new Date().getFullYear());
   const versionEl = document.getElementById('app-version');
   if (versionEl) versionEl.textContent = `v${APP_VERSION}`;
@@ -1153,6 +1171,13 @@ function init() {
   updateNav();
   window.addEventListener('online', updateNetworkIndicator);
   window.addEventListener('offline', updateNetworkIndicator);
+  const session = store.getSession();
+  if (session) {
+    try {
+      const { user } = await api.get('/api/auth/me');
+      store.setSession({ ...session, user });
+    } catch { /* Keep the cached session available while offline. */ }
+  }
   startRouter();
   registerServiceWorker();
 }

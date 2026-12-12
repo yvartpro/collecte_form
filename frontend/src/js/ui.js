@@ -15,7 +15,7 @@ export function setApp(html) {
 export function pageTitle(title, subtitle = '') {
   return `
     <div class="mb-6">
-      <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Collecte</p>
+      <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Giraso · Collect</p>
       <h1 class="mt-2 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">${esc(title)}</h1>
       ${subtitle ? `<p class="mt-2 text-slate-600">${esc(subtitle)}</p>` : ''}
     </div>
@@ -24,6 +24,20 @@ export function pageTitle(title, subtitle = '') {
 
 export function loading(message = 'Loading...') {
   return `<div class="card p-6 text-slate-600">${esc(message)}</div>`;
+}
+
+export function setPending(button, pending, label = 'Saving...') {
+  if (!button) return;
+  if (pending) {
+    button.dataset.idleLabel = button.textContent.trim();
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.innerHTML = `<span class="spinner" aria-hidden="true"></span>${esc(label)}`;
+  } else {
+    button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.textContent = button.dataset.idleLabel || 'Submit';
+  }
 }
 
 export function errorBox(message) {
