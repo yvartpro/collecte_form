@@ -31,6 +31,12 @@
   .label {
     @apply block text-sm font-medium text-slate-700 mb-1;
   }
+  .password-toggle {
+    @apply absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-inset;
+  }
+  .header-icon-btn {
+    @apply inline-flex h-10 w-10 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-600 transition-colors hover:border-brand-100 hover:bg-brand-50 hover:text-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-offset-2;
+  }
   .spinner {
     width: 1rem;
     height: 1rem;

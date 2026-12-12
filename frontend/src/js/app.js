@@ -22,10 +22,13 @@ function updateNav() {
   if (user) {
     nav.textContent = 'Dashboard';
     nav.href = '#/dashboard';
+    nav.className = 'btn-secondary text-sm';
   } else {
     nav.textContent = 'Sign in';
     nav.href = '#/login';
+    nav.className = 'btn-primary text-sm';
   }
+  document.getElementById('header-logout')?.classList.toggle('hidden', !user);
 }
 
 /* --------------------------------- Layout -------------------------------- */
@@ -38,8 +41,6 @@ function shell(content) {
         <a class="btn-secondary" href="#/organizations">Organizations</a>
         <a class="btn-secondary" href="#/projects">Projects</a>
         ${user.role === 'admin' ? '<span class="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-800">Platform admin</span>' : ''}
-        <span class="ml-auto text-slate-500">Signed in as ${esc(user.email)}</span>
-        <button id="logout-btn" class="btn-secondary">Logout</button>
       </div>
     `
     : '';
@@ -47,13 +48,30 @@ function shell(content) {
 }
 
 function bindLogout() {
-  const btn = document.getElementById('logout-btn');
-  if (!btn) return;
+  const btn = document.getElementById('header-logout');
+  if (!btn || btn.dataset.bound === 'true') return;
+  btn.dataset.bound = 'true';
   btn.addEventListener('click', async () => {
     try { await api.post('/api/auth/logout', {}); } catch {}
     store.clearSession();
     updateNav();
     navigate('/login');
+  });
+}
+
+function bindPasswordVisibility(inputId, buttonId) {
+  const input = document.getElementById(inputId);
+  const button = document.getElementById(buttonId);
+  if (!input || !button) return;
+  const eye = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="h-5 w-5"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12s3.5-7 9.75-7 9.75 7 9.75 7-3.5 7-9.75 7-9.75-7-9.75-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const eyeOff = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="h-5 w-5"><path stroke-linecap="round" stroke-linejoin="round" d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.7 10.7 0 0 1 12 5c6.25 0 9.75 7 9.75 7a15.6 15.6 0 0 1-3.1 3.9M6.2 6.2C3.7 8 2.25 12 2.25 12s3.5 7 9.75 7c1 0 1.9-.15 2.75-.43"/></svg>';
+  button.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    button.setAttribute('aria-pressed', String(show));
+    button.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+    button.title = show ? 'Hide password' : 'Show password';
+    button.innerHTML = show ? eyeOff : eye;
   });
 }
 
@@ -127,7 +145,7 @@ async function loginPage() {
       <div class="card p-6">
         <form id="login-form" class="space-y-4">
           <div><label class="label" for="email">Email</label><input class="input" id="email" name="email" type="email" required autocomplete="email" /></div>
-          <div><label class="label" for="password">Password</label><input class="input" id="password" name="password" type="password" required autocomplete="current-password" /></div>
+          <div><label class="label" for="password">Password</label><div class="relative"><input class="input pr-12" id="password" name="password" type="password" required autocomplete="current-password" /><button class="password-toggle" id="toggle-password" type="button" aria-label="Show password" aria-pressed="false" title="Show password"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="h-5 w-5"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12s3.5-7 9.75-7 9.75 7 9.75 7-3.5 7-9.75 7-9.75-7-9.75-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
           <div id="login-error" class="hidden"></div>
           <button class="btn-primary w-full" type="submit">Sign in</button>
         </form>
@@ -135,6 +153,7 @@ async function loginPage() {
       </div>
     </div>
   `);
+  bindPasswordVisibility('password', 'toggle-password');
   document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('login-error');
@@ -169,7 +188,7 @@ async function registerPage() {
           </div>
           <div><label class="label" for="email">Email</label><input class="input" id="email" name="email" type="email" required /></div>
           <div><label class="label" for="phone">Phone (optional)</label><input class="input" id="phone" name="phone" /></div>
-          <div><label class="label" for="password">Password</label><input class="input" id="password" name="password" type="password" minlength="8" required /></div>
+          <div><label class="label" for="password">Password</label><div class="relative"><input class="input pr-12" id="password" name="password" type="password" minlength="8" required autocomplete="new-password" /><button class="password-toggle" id="toggle-password" type="button" aria-label="Show password" aria-pressed="false" title="Show password"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="h-5 w-5"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 12s3.5-7 9.75-7 9.75 7 9.75 7-3.5 7-9.75 7-9.75-7-9.75-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
           <div id="register-error" class="hidden"></div>
           <button class="btn-primary w-full" type="submit">Create account</button>
         </form>
@@ -177,6 +196,7 @@ async function registerPage() {
       </div>
     </div>
   `);
+  bindPasswordVisibility('password', 'toggle-password');
   document.getElementById('register-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errEl = document.getElementById('register-error');
