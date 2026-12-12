@@ -3,7 +3,7 @@ import ApiError from '../utils/ApiError.js';
 import { newId } from '../utils/ids.js';
 import { assertOrgRole } from './organizationService.js';
 
-export async function createProject({ organization_id, name, description, objectives, status, start_date, end_date }, actorUserId) {
+export async function createProject({ organization_id = null, name, description, objectives, status, start_date, end_date } = {}, actorUserId) {
   if (!name || !String(name).trim()) throw new ApiError(400, 'Project name is required');
   const actor = await db.User.findByPk(actorUserId);
   const memberships = await db.OrganizationMember.count({ where: { user_id: actorUserId, status: 'active' } });

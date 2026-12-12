@@ -400,12 +400,14 @@ async function newProjectPage() {
     const preselect = new URLSearchParams((location.hash.split('?')[1] || '')).get('organization_id') || '';
     document.getElementById('project-form-wrap').innerHTML = `
       <form id="project-form" class="space-y-4">
-        <div><label class="label">Organization</label>
-          <select class="input" name="organization_id" ${organizations.length && user.role !== 'admin' ? 'required' : ''}>
-            ${user.role === 'admin' || organizations.length === 0 ? '<option value="">Personal project (no organization)</option>' : '<option value="" disabled>Select an organization</option>'}
-            ${organizations.map(o => `<option value="${esc(o.id)}" ${o.id === preselect ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
-          </select>
-        </div>
+        ${organizations.length === 0 && user.role !== 'admin'
+          ? `<input type="hidden" name="organization_id" value="" /><p class="rounded-md bg-brand-50 p-3 text-sm text-brand-700">This will be a personal project, since your account is not part of an organization.</p>`
+          : `<div><label class="label">Organization</label>
+              <select class="input" name="organization_id">
+                ${user.role === 'admin' ? '<option value="">Personal project (no organization)</option>' : '<option value="" disabled selected>Select an organization</option>'}
+                ${organizations.map(o => `<option value="${esc(o.id)}" ${o.id === preselect ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}
+              </select>
+            </div>`}
         <div><label class="label">Name</label><input class="input" name="name" required /></div>
         <div><label class="label">Description</label><textarea class="input" name="description" rows="3"></textarea></div>
         <div><label class="label">Objectives</label><textarea class="input" name="objectives" rows="2"></textarea></div>

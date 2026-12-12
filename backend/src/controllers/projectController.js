@@ -2,7 +2,9 @@ import asyncHandler from '../utils/asyncHandler.js';
 import * as projectService from '../services/projectService.js';
 
 export const create = asyncHandler(async (req, res) => {
-  const project = await projectService.createProject(req.body || {}, req.auth.userId);
+  const payload = { ...(req.body || {}) };
+  if (payload.organization_id === '') payload.organization_id = null;
+  const project = await projectService.createProject(payload, req.auth.userId);
   res.status(201).json({ project });
 });
 
