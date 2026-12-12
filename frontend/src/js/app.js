@@ -4,6 +4,8 @@ import { addRoute, setNotFound, startRouter, navigate } from './router.js';
 import { esc, setApp, pageTitle, loading, errorBox, fmtDate, badge, setPending } from './ui.js';
 
 const APP_VERSION = '0.1.0';
+const INSTALL_DISMISSED_KEY = 'giraso_install_prompt_dismissed_v1';
+let deferredInstallPrompt = null;
 
 /* ----------------------------- Network/status ----------------------------- */
 function updateNetworkIndicator() {
@@ -1185,12 +1187,94 @@ async function registerServiceWorker() {
   }
 }
 
+function isAppInstalled() {
+  return window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+}
+
+function setupInstallPrompt() {
+  const installButton = document.getElementById('install-app-btn');
+  const dialog = document.getElementById('install-dialog');
+  const description = document.getElementById('install-description');
+  const confirmButton = document.getElementById('install-confirm');
+  const dismissButton = document.getElementById('install-dismiss');
+  const closeButton = document.getElementById('install-close');
+  if (!installButton || !dialog) return;
+
+  const setInstalledState = () => {
+    installButton.classList.toggle('hidden', isAppInstalled());
+    if (isAppInstalled() && dialog.open) dialog.close();
+  };
+  const dismiss = () => {
+    localStorage.setItem(INSTALL_DISMISSED_KEY, 'true');
+    if (dialog.open) dialog.close();
+  };
+  const showDialog = (instructions = false) => {
+    if (instructions) {
+      const isAppleMobile = /iphone|ipad|ipod/i.test(navigator.userAgent);
+      description.textContent = isAppleMobile
+        ? 'To install, tap Share in Safari, then choose “Add to Home Screen”.'
+        : 'Open your browser menu and choose “Install Giraso - Collect” or “Add to Home Screen”.';
+      confirmButton.classList.add('hidden');
+    } else {
+      description.textContent = 'Install the app for quick access to your field forms.';
+      confirmButton.classList.remove('hidden');
+    }
+    if (!dialog.open) dialog.showModal();
+  };
+  const runInstallPrompt = async () => {
+    if (!deferredInstallPrompt) {
+      showDialog(true);
+      return;
+    }
+    const promptEvent = deferredInstallPrompt;
+    deferredInstallPrompt = null;
+    try {
+      await promptEvent.prompt();
+      const choice = await promptEvent.userChoice;
+      if (choice.outcome === 'accepted') {
+        if (dialog.open) dialog.close();
+      } else {
+        dismiss();
+      }
+    } catch {
+      showDialog(true);
+    }
+  };
+
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    deferredInstallPrompt = event;
+  });
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    installButton.classList.add('hidden');
+    if (dialog.open) dialog.close();
+  });
+  installButton.addEventListener('click', () => deferredInstallPrompt ? runInstallPrompt() : showDialog(true));
+  confirmButton.addEventListener('click', runInstallPrompt);
+  dismissButton.addEventListener('click', dismiss);
+  closeButton.addEventListener('click', dismiss);
+  dialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    dismiss();
+  });
+  dialog.addEventListener('click', (event) => {
+    if (event.target === dialog) dismiss();
+  });
+
+  setInstalledState();
+  if (!isAppInstalled() && !localStorage.getItem(INSTALL_DISMISSED_KEY)) {
+    window.setTimeout(() => showDialog(false), 400);
+  }
+}
+
 async function init() {
   document.getElementById('footer-year').textContent = String(new Date().getFullYear());
   const versionEl = document.getElementById('app-version');
   if (versionEl) versionEl.textContent = `v${APP_VERSION}`;
   updateNetworkIndicator();
   updateNav();
+  setupInstallPrompt();
   window.addEventListener('online', updateNetworkIndicator);
   window.addEventListener('offline', updateNetworkIndicator);
   const session = store.getSession();
