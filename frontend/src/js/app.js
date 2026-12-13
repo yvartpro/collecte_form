@@ -687,6 +687,7 @@ function builderFieldRow(sectionIndex, fieldIndex, field, state) {
     <div class="mt-3 flex flex-wrap gap-4"><label class="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" data-action="field-required" data-s="${sectionIndex}" data-f="${fieldIndex}" ${field.required ? 'checked' : ''}/> Always required</label></div>
     ${ruleEditor('visibleWhen', 'Show this question only when…', !!field.visibleWhen)}
     ${ruleEditor('requiredWhen', 'Make required only when…', !!field.requiredWhen)}
+    ${state.sections.length > 1 ? `<div class="mt-3 max-w-md"><label class="label">Move question to section</label><select class="input" data-action="move-field-section" data-s="${sectionIndex}" data-f="${fieldIndex}"><option value="">Choose a section</option>${state.sections.map((section, targetIndex) => targetIndex === sectionIndex ? '' : `<option value="${targetIndex}">${esc(section.title || `Section ${targetIndex + 1}`)}</option>`).join('')}</select></div>` : ''}
     <div class="mt-3 flex gap-2"><button type="button" class="btn-secondary text-xs" data-action="move-field-up" data-s="${sectionIndex}" data-f="${fieldIndex}" ${fieldIndex === 0 ? 'disabled' : ''}>Move up</button><button type="button" class="btn-secondary text-xs" data-action="move-field-down" data-s="${sectionIndex}" data-f="${fieldIndex}" ${fieldIndex === state.sections[sectionIndex].fields.length - 1 ? 'disabled' : ''}>Move down</button></div>
     </div>
   </details>`;
@@ -761,6 +762,18 @@ function bindBuilder(state, containerId, onChange) {
     if (action === 'condition-field') { setAtPath(field[prop], path, { fieldKey: input.value, operator: 'equals', value: '' }); rerender(); return; }
     if (action === 'condition-operator') { setAtPath(field[prop], path, { operator: input.value }); rerender(); return; }
     if (action === 'condition-value') { setAtPath(field[prop], path, { value: input.value }); onChange?.(); return; }
+    if (action === 'move-field-section') {
+      const targetIndex = Number(input.value);
+      if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= state.sections.length || targetIndex === si) return;
+      const [movedField] = state.sections[si].fields.splice(fi, 1);
+      state.sections[targetIndex].fields.push(movedField);
+      state.openSections.clear();
+      state.openSections.add(state.sections[targetIndex].id);
+      state.openFields.clear();
+      state.openFields.add(movedField.id);
+      rerender();
+      return;
+    }
     if (action === 'field-type') { field.type = input.value; rerender(); return; }
     if (action === 'field-required') field.required = input.checked;
     else if (action === 'field-other') field.allowOther = input.checked;
