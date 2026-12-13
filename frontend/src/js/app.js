@@ -931,7 +931,7 @@ async function newFormPage({ params }) {
 }
 
 function renderDefinition(definition) { return renderQuestionnaire(definition); }
-function collectAnswers(definition, root) { return collectFormAnswers(root, definition); }
+function collectAnswers(definition, root) { return collectFormAnswers(definition, root); }
 
 function formatAnswerValue(value) {
   if (value === null || value === undefined || value === '') return '—';
