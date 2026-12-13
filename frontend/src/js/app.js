@@ -668,8 +668,8 @@ function builderFieldRow(sectionIndex, fieldIndex, field, state) {
   const summaryMeta = [FIELD_TYPES.find((type) => type.value === field.type)?.label || field.type, field.required ? 'Required' : 'Optional', field.code].filter(Boolean).join(' · ');
   return `<details class="rounded-lg border border-slate-200 bg-white" data-builder-field="${esc(field.id)}" data-s="${sectionIndex}" data-f="${fieldIndex}" ${state.openFields.has(field.id) ? 'open' : ''}>
       <summary class="cursor-pointer list-none p-3 flex items-start justify-between gap-3">
-      <span class="min-w-0"><span class="block text-sm font-medium text-slate-800 truncate" title="${esc(summaryLabel)}">${esc(summaryLabel)}</span><span class="block mt-1 text-xs text-slate-500">${esc(summaryMeta)}</span></span>
-      <span class="flex shrink-0 items-center gap-3"><span class="text-xs text-brand-700">Edit</span><span class="text-sm text-brand-700" aria-hidden="true">⌄</span></span>
+      <span class="min-w-0"><span class="block text-base font-medium text-slate-800 truncate" title="${esc(summaryLabel)}">${esc(summaryLabel)}</span><span class="block mt-1 text-sm text-slate-500">${esc(summaryMeta)}</span></span>
+      <span class="flex shrink-0 items-center gap-3"><span class="text-sm text-brand-700">Edit</span><span class="text-base text-brand-700" aria-hidden="true">⌄</span></span>
     </summary>
     <div class="border-t border-slate-100 p-4" data-s="${sectionIndex}" data-f="${fieldIndex}">
     <div class="flex items-start justify-between gap-3 mb-3"><p class="text-sm font-medium text-slate-700">Question ${fieldIndex + 1}</p><div class="flex gap-3"><button type="button" class="text-sm text-brand-700" data-action="duplicate-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Duplicate</button><button type="button" class="text-sm text-red-600" data-action="remove-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Remove</button></div></div>
@@ -693,9 +693,10 @@ function builderFieldRow(sectionIndex, fieldIndex, field, state) {
 }
 function renderBuilder(state, containerId) {
   const el = document.getElementById(containerId); if (!el) return;
+  el.classList.add('form-builder');
   el.innerHTML = `<div class="space-y-3">${state.sections.map((section, si) => `
     <details class="rounded-xl border border-slate-200 bg-white" data-builder-section="${esc(section.id)}" ${state.openSections.has(section.id) ? 'open' : ''}>
-      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block font-medium text-slate-800 truncate" title="${esc(section.title || `Section ${si + 1}`)}">${esc(section.title || `Section ${si + 1}`)}</span><span class="block text-xs text-slate-500 truncate max-w-xl">${section.fields.length} ${section.fields.length === 1 ? 'question' : 'questions'}${section.description ? ` · ${esc(section.description)}` : ''}</span></span><span class="shrink-0 text-sm text-brand-700">Edit section⌄</span></summary>
+      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-lg font-medium text-slate-800 truncate" title="${esc(section.title || `Section ${si + 1}`)}">${esc(section.title || `Section ${si + 1}`)}</span><span class="block text-sm text-slate-500 truncate max-w-xl">${section.fields.length} ${section.fields.length === 1 ? 'question' : 'questions'}${section.description ? ` · ${esc(section.description)}` : ''}</span></span><span class="shrink-0 text-sm text-brand-700">Edit section⌄</span></summary>
       <div class="border-t border-slate-100 p-4" data-section-index="${si}">
       <div class="grid gap-3 sm:grid-cols-2 mb-4"><div><label class="label">Section title</label><input class="input" data-action="section-title" data-s="${si}" value="${esc(section.title)}" /></div><div><label class="label">Section instructions (optional)</label><input class="input" data-action="section-description" data-s="${si}" value="${esc(section.description)}" /></div></div>
       <div class="space-y-3">${section.fields.map((field, fi) => builderFieldRow(si, fi, field, state)).join('')}</div>
@@ -872,10 +873,6 @@ async function newFormPage({ params }) {
         <h3 class="font-semibold text-slate-900 mb-1">Live preview</h3>
         <p class="text-xs text-slate-500 mb-4">This is how the form will look to investigators.</p>
         <div id="builder-preview" class="space-y-4"></div>
-        <details class="mt-6">
-          <summary class="text-xs text-slate-500 cursor-pointer">Show generated JSON (read-only)</summary>
-          <pre id="builder-json" class="mt-2 text-xs bg-slate-50 border rounded-md p-3 overflow-auto max-h-64"></pre>
-        </details>
       </div>
     </div>`));
   bindLogout();
@@ -885,7 +882,6 @@ async function newFormPage({ params }) {
     const def = buildDefinitionFromBuilder(builderState, title);
     document.getElementById('builder-preview').innerHTML = renderDefinition(def);
     bindQuestionnaire(document.getElementById('builder-preview'), def);
-    document.getElementById('builder-json').textContent = JSON.stringify(def, null, 2);
   };
 
   renderBuilder(builderState, 'builder-host');
@@ -1018,10 +1014,6 @@ async function formDetailPage({ params }) {
           <button class="btn-primary" id="save-version-btn">Save draft version</button>
         </div>
         <div id="form-action-msg" class="mt-3"></div>
-        <details class="mt-4">
-          <summary class="text-xs text-slate-500 cursor-pointer">Show generated JSON (read-only)</summary>
-          <pre id="builder-json" class="mt-2 text-xs bg-slate-50 border rounded-md p-3 overflow-auto max-h-64"></pre>
-        </details>
       </div>
       <div class="card p-6 mt-6">
         <h3 class="font-semibold text-slate-900 mb-3">Versions</h3>
@@ -1090,7 +1082,6 @@ async function formDetailPage({ params }) {
         tabContent.innerHTML = renderBuilderTab();
         const refreshBuilderPreview = () => {
           const definition = buildDefinitionFromBuilder(builderState, form.title);
-          document.getElementById('builder-json').textContent = JSON.stringify(definition, null, 2);
           const preview = document.getElementById('builder-preview');
           preview.innerHTML = renderDefinition(definition);
           bindQuestionnaire(preview, definition);

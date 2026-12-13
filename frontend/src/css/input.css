@@ -31,6 +31,14 @@
   .label {
     @apply block text-sm font-medium text-slate-700 mb-1;
   }
+  .form-builder .label,
+  .form-questionnaire .label {
+    @apply text-base;
+  }
+  .form-builder .input,
+  .form-questionnaire .input {
+    @apply text-base;
+  }
   .password-toggle {
     @apply absolute inset-y-0 right-0 flex items-center px-3 text-slate-500 hover:text-brand-600 focus:outline-none focus:ring-2 focus:ring-brand-500 focus:ring-inset;
   }
