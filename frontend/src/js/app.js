@@ -2,6 +2,7 @@ import { api } from './api.js';
 import { store } from './store.js';
 import { addRoute, setNotFound, startRouter, navigate } from './router.js';
 import { esc, setApp, pageTitle, loading, errorBox, fmtDate, badge, setPending } from './ui.js';
+import { renderQuestionnaire, collectAnswers as collectFormAnswers, bindQuestionnaire, validateAnswers as validateFormAnswers } from './formEngine.js';
 
 const APP_VERSION = '0.1.0';
 const INSTALL_DISMISSED_KEY = 'giraso_install_prompt_dismissed_v1';
@@ -105,7 +106,6 @@ async function homePage() {
         <div class="mt-8 flex flex-wrap gap-3">
           <a href="#/register" class="btn-primary">Get started</a>
           <a href="#/login" class="btn-secondary">Sign in</a>
-          <a href="#/status" class="btn-secondary">System status</a>
         </div>
       </div>
     </div>
@@ -474,7 +474,7 @@ async function projectDetailPage({ params }) {
             <li class="py-3 flex items-center justify-between gap-3">
               <div>
                 <a class="font-medium text-brand-700 hover:underline" href="#/forms/${esc(f.id)}">${esc(f.title)}</a>
-                <p class="text-xs text-slate-500">v${esc(f.latestVersion?.version_number || 1)} · ${esc(f.status)}</p>
+                <p class="text-xs text-slate-500">v${esc(f.latestVersion?.version_number || f.publishedVersion?.version_number || 1)} · ${esc(f.status)}</p>
               </div>
               ${badge(f.status, f.status === 'published' ? 'green' : 'slate')}
             </li>`).join('')}</ul>` : `<p class="text-sm text-slate-500">No forms yet. Create one to start collecting data.</p>`}
@@ -508,14 +508,17 @@ async function projectDetailPage({ params }) {
     const exportBtn = document.getElementById('export-project-excel-btn');
     if (exportBtn) {
       exportBtn.addEventListener('click', () => {
-        const header = ['Submitted at', 'Form', 'Submitted by', 'Status', 'Answers'];
-        const rows = subs.map(s => [
-          fmtDate(s.collected_at || s.created_at),
-          s.form?.title || s.form_id || '',
-          s.submitter?.email || '',
-          s.status || '',
-          JSON.stringify(s.answers || {})
-        ]);
+        const header = ['Submitted at', 'Form', 'Form version', 'Submitted by', 'Status', 'Answers (question code and label)'];
+        const rows = subs.map((submission) => {
+          const mapped = {};
+          for (const field of definitionFields(submission.formVersion?.definition)) {
+            const key = field.key;
+            const name = `${field.code ? `${field.code} · ` : ''}${field.label || key}`;
+            const other = submission.answers?.[`${key}__other`];
+            mapped[name] = other ? `${formatAnswerValue(submission.answers?.[key])}: ${other}` : submission.answers?.[key];
+          }
+          return [fmtDate(submission.collected_at || submission.created_at), submission.form?.title || submission.form_id || '', submission.formVersion?.version_number || '', submission.submitter?.email || '', submission.status || '', JSON.stringify(mapped)];
+        });
         const escapeCsv = (v) => {
           const str = String(v ?? '');
           if (/[",\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
@@ -540,198 +543,276 @@ async function projectDetailPage({ params }) {
 
 /* ------------------------------ Form Builder ------------------------------ */
 const FIELD_TYPES = [
-  { value: 'text', label: 'Short text' },
-  { value: 'textarea', label: 'Long text' },
-  { value: 'number', label: 'Number' },
-  { value: 'decimal', label: 'Decimal' },
-  { value: 'email', label: 'Email' },
-  { value: 'phone', label: 'Phone' },
-  { value: 'date', label: 'Date' },
-  { value: 'datetime', label: 'Date & time' },
-  { value: 'boolean', label: 'Yes / No' },
-  { value: 'select', label: 'Dropdown' },
-  { value: 'radio', label: 'Radio buttons' },
+  { value: 'text', label: 'Short text' }, { value: 'textarea', label: 'Long text' },
+  { value: 'number', label: 'Integer' }, { value: 'decimal', label: 'Decimal number' },
+  { value: 'email', label: 'Email' }, { value: 'phone', label: 'Phone' }, { value: 'date', label: 'Date' },
+  { value: 'boolean', label: 'Yes / No' }, { value: 'select', label: 'Dropdown' },
+  { value: 'radio', label: 'Single choice' }, { value: 'checkbox', label: 'Multiple choice' },
 ];
+const OPERATOR_LABELS = {
+  equals: 'Equals', notEquals: 'Does not equal', contains: 'Contains', notContains: 'Does not contain',
+  greaterThan: 'Greater than', lessThan: 'Less than', greaterThanOrEqual: 'At least', lessThanOrEqual: 'At most',
+  isEmpty: 'Is empty', isNotEmpty: 'Is not empty',
+};
+const ownId = () => globalThis.crypto?.randomUUID?.() || `field-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 function slugKey(label) {
-  return String(label || '')
-    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().trim()
-    .replace(/[^a-z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40) || 'field';
+  return String(label || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+    .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'field';
 }
-
+function parseOptionLines(value) {
+  return String(value || '').split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [label, ...valueParts] = line.split('|');
+    const cleanLabel = label.trim();
+    return { label: cleanLabel, value: valueParts.join('|').trim() || slugKey(cleanLabel) };
+  });
+}
+function optionText(options = []) {
+  return options.map((option) => typeof option === 'string' ? option : `${option.label ?? option.value}|${option.value ?? ''}`).join('\n');
+}
 function defaultField() {
-  return { key: '', label: '', type: 'text', required: false, optionsText: '', placeholder: '' };
+  return { id: ownId(), key: '', code: '', label: '', helpText: '', type: 'text', required: false, optionsText: '', placeholder: '', min: '', max: '', minLength: '', maxLength: '', default: '', visibleWhen: null, requiredWhen: null };
 }
-
 function normalizeDef(def) {
-  const sections = (def?.sections || []).map((s) => ({
-    title: s.title || 'Section',
-    fields: (s.fields || []).map((f) => ({
-      key: f.key || slugKey(f.label),
-      label: f.label || '',
-      type: f.type || 'text',
-      required: !!f.required,
-      placeholder: f.placeholder || '',
-      optionsText: (f.options || []).map((o) => (typeof o === 'string' ? o : (o.label ?? o.value ?? ''))).join(', '),
-      min: f.validation?.min ?? '',
-      max: f.validation?.max ?? '',
+  return {
+    title: def?.title || 'Form',
+    sections: (Array.isArray(def?.sections) && def.sections.length ? def.sections : [{ title: 'General', fields: [] }]).map((section) => ({
+      id: section.id || ownId(), title: section.title || 'Section', description: section.description || '',
+      fields: (section.fields || []).map((field) => ({
+        id: field.id || ownId(), key: field.key || slugKey(field.label), code: field.code || '', label: field.label || '',
+        helpText: field.helpText || field.help_text || field.description || '',
+        type: ({ short_text: 'text', long_text: 'textarea', integer: 'number', yes_no: 'boolean', other: 'text' })[field.type] || field.type || 'text', required: !!field.required,
+        placeholder: field.placeholder || '', optionsText: optionText(field.options || []),
+        min: field.validation?.min ?? '', max: field.validation?.max ?? '',
+        minLength: field.validation?.minLength ?? '', maxLength: field.validation?.maxLength ?? '',
+        default: field.default ?? '', visibleWhen: field.visibleWhen || null, requiredWhen: field.requiredWhen || null,
+        allowOther: !!field.allowOther,
+      })),
     })),
-  }));
-  return { title: def?.title || 'Form', sections: sections.length ? sections : [{ title: 'General', fields: [] }] };
+  };
+}
+function allBuilderFields(state) { return state.sections.flatMap((section) => section.fields); }
+function newConditionField(state, field) {
+  const ref = allBuilderFields(state).find((candidate) => candidate.id !== field.id);
+  if (!ref) return null;
+  const option = parseOptionLines(ref.optionsText)[0];
+  return { fieldKey: ref.key || slugKey(ref.label), operator: 'equals', value: option?.value ?? '' };
+}
+function operatorsFor(type) {
+  if (['number', 'decimal', 'date', 'datetime'].includes(type)) return ['equals', 'notEquals', 'greaterThan', 'lessThan', 'greaterThanOrEqual', 'lessThanOrEqual', 'isEmpty', 'isNotEmpty'];
+  if (type === 'checkbox') return ['equals', 'notEquals', 'contains', 'notContains', 'isEmpty', 'isNotEmpty'];
+  if (['select', 'radio', 'boolean'].includes(type)) return ['equals', 'notEquals', 'isEmpty', 'isNotEmpty'];
+  return ['equals', 'notEquals', 'contains', 'notContains', 'isEmpty', 'isNotEmpty'];
+}
+function resolveConditionGroup(field, prop, path) {
+  let group = field[prop];
+  for (const index of path.split('.').filter(Boolean)) group = group?.conditions?.[Number(index)];
+  return group;
+}
+function summarizeCondition(group, state) {
+  if (!group?.conditions?.length) return 'No rules yet.';
+  const summarizeTerm = (term) => {
+    if (term.conditions) return `(${summarizeCondition(term, state)})`;
+    const ref = allBuilderFields(state).find((candidate) => (candidate.key || slugKey(candidate.label)) === term.fieldKey);
+    const name = ref?.code ? `${ref.code} · ${ref.label}` : (ref?.label || term.fieldKey);
+    const value = ['isEmpty', 'isNotEmpty'].includes(term.operator) ? '' : ` “${term.value ?? ''}”`;
+    return `${name} ${OPERATOR_LABELS[term.operator] || term.operator}${value}`;
+  };
+  return group.conditions.map(summarizeTerm).join(group.logic === 'or' ? ' OR ' : ' AND ');
 }
 
-function builderFieldRow(sectionIndex, fieldIndex, field) {
-  const typeOptions = FIELD_TYPES.map(t => `<option value="${t.value}" ${field.type === t.value ? 'selected' : ''}>${t.label}</option>`).join('');
-  const needsOptions = field.type === 'select' || field.type === 'radio';
-  const needsMinMax = field.type === 'number' || field.type === 'decimal';
-  return `
-    <div class="rounded-lg border border-slate-200 p-4 bg-slate-50" data-s="${sectionIndex}" data-f="${fieldIndex}">
-      <div class="flex items-start justify-between gap-3 mb-3">
-        <p class="text-sm font-medium text-slate-700">Field ${fieldIndex + 1}</p>
-        <button type="button" class="text-sm text-red-600 hover:underline" data-action="remove-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Remove</button>
-      </div>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <div>
-          <label class="label">Label</label>
-          <input class="input" data-action="field-label" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.label)}" placeholder="e.g. Family name" />
-        </div>
-        <div>
-          <label class="label">Type</label>
-          <select class="input" data-action="field-type" data-s="${sectionIndex}" data-f="${fieldIndex}">${typeOptions}</select>
-        </div>
-        <div>
-          <label class="label">Field key</label>
-          <input class="input font-mono text-xs" data-action="field-key" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.key)}" placeholder="auto_from_label" />
-        </div>
-        <div class="flex items-end pb-2">
-          <label class="inline-flex items-center gap-2 text-sm text-slate-700">
-            <input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-brand-600" data-action="field-required" data-s="${sectionIndex}" data-f="${fieldIndex}" ${field.required ? 'checked' : ''} />
-            Required
-          </label>
-        </div>
-      </div>
-      ${needsOptions ? `
-        <div class="mt-3">
-          <label class="label">Options (comma-separated)</label>
-          <input class="input" data-action="field-options" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.optionsText)}" placeholder="e.g. Yes, No, Maybe" />
-        </div>` : ''}
-      ${needsMinMax ? `
-        <div class="mt-3 grid gap-3 sm:grid-cols-2">
-          <div><label class="label">Min (optional)</label><input class="input" type="number" data-action="field-min" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.min)}" /></div>
-          <div><label class="label">Max (optional)</label><input class="input" type="number" data-action="field-max" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.max)}" /></div>
-        </div>` : ''}
-      <div class="mt-3">
-        <label class="label">Placeholder (optional)</label>
-        <input class="input" data-action="field-placeholder" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.placeholder || '')}" />
-      </div>
-    </div>`;
+function renderConditionGroup(field, prop, path, state, sectionIndex, fieldIndex) {
+  const group = resolveConditionGroup(field, prop, path);
+  if (!group?.conditions) return '';
+  const refs = allBuilderFields(state).filter((candidate) => candidate.id !== field.id);
+  const children = group.conditions.map((condition, index) => {
+    const conditionPath = path ? `${path}.${index}` : String(index);
+    if (condition.conditions) return `
+      <div class="rounded-md border border-brand-200 bg-white p-3" data-condition-group="${esc(conditionPath)}">
+        <div class="flex items-center gap-2"><span class="text-xs font-semibold text-brand-700">Nested group</span>
+        <button type="button" class="ml-auto text-xs text-red-600" data-action="condition-remove" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(conditionPath)}">Remove group</button></div>
+        ${renderConditionGroup(field, prop, conditionPath, state, sectionIndex, fieldIndex)}
+      </div>`;
+    const selected = refs.find((candidate) => candidate.key === condition.fieldKey);
+    const operators = operatorsFor(selected?.type || 'text');
+    const valueControl = ['isEmpty', 'isNotEmpty'].includes(condition.operator) ? '<span class="text-xs text-slate-500">No comparison value</span>'
+      : selected && ['select', 'radio', 'checkbox', 'boolean'].includes(selected.type)
+        ? `<select class="input" data-action="condition-value" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(conditionPath)}"><option value="">Choose an answer</option>${(selected.type === 'boolean' ? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }] : parseOptionLines(selected.optionsText)).map((option) => `<option value="${esc(option.value)}" ${String(condition.value) === String(option.value) ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`
+        : `<input class="input" type="${selected && ['number','decimal'].includes(selected.type) ? 'number' : selected?.type === 'date' ? 'date' : 'text'}" value="${esc(condition.value ?? '')}" data-action="condition-value" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(conditionPath)}" placeholder="Value" />`;
+    return `<div class="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto] items-center">
+      <select class="input" data-action="condition-field" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(conditionPath)}"><option value="">Choose question</option>${refs.map((item) => `<option value="${esc(item.key || slugKey(item.label))}" ${condition.fieldKey === (item.key || slugKey(item.label)) ? 'selected' : ''}>${esc(item.code ? `${item.code} · ` : '')}${esc(item.label || 'Untitled question')}</option>`).join('')}</select>
+      <select class="input" data-action="condition-operator" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(conditionPath)}">${operators.map((operator) => `<option value="${operator}" ${condition.operator === operator ? 'selected' : ''}>${OPERATOR_LABELS[operator]}</option>`).join('')}</select>
+      ${valueControl}<button type="button" class="text-sm text-red-600" data-action="condition-remove" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(conditionPath)}" aria-label="Remove condition">Remove</button></div>`;
+  }).join('<div class="pl-3 text-xs font-semibold uppercase tracking-wide text-slate-400">and / or</div>');
+  return `<div class="mt-2 space-y-2" data-rule-group="${esc(path)}">
+    <div class="flex items-center gap-2"><label class="text-xs font-medium text-slate-600">Match</label><select class="input w-auto" data-action="condition-logic" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(path)}"><option value="and" ${group.logic !== 'or' ? 'selected' : ''}>ALL (AND)</option><option value="or" ${group.logic === 'or' ? 'selected' : ''}>ANY (OR)</option></select></div>
+    ${children || '<p class="text-xs text-slate-500">Add at least one rule.</p>'}
+    <div class="flex flex-wrap gap-2"><button type="button" class="btn-secondary text-xs" data-action="condition-add" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(path)}">+ Add condition</button><button type="button" class="btn-secondary text-xs" data-action="condition-add-group" data-prop="${prop}" data-s="${sectionIndex}" data-f="${fieldIndex}" data-path="${esc(path)}">+ Add nested group</button></div>
+  </div>`;
 }
-
-function renderBuilder(state, containerId) {
-  const el = document.getElementById(containerId);
-  if (!el) return;
-  el.innerHTML = `
-    <div class="space-y-6">
-      ${state.sections.map((section, si) => `
-        <div class="rounded-xl border border-slate-200 p-4">
-          <div class="flex items-center justify-between gap-3 mb-4">
-            <div class="flex-1">
-              <label class="label">Section title</label>
-              <input class="input" data-action="section-title" data-s="${si}" value="${esc(section.title)}" />
-            </div>
-            ${state.sections.length > 1 ? `<button type="button" class="btn-secondary mt-6" data-action="remove-section" data-s="${si}">Remove section</button>` : ''}
-          </div>
-          <div class="space-y-3">
-            ${section.fields.map((f, fi) => builderFieldRow(si, fi, f)).join('')}
-          </div>
-          <div class="mt-4">
-            <button type="button" class="btn-secondary" data-action="add-field" data-s="${si}">+ Add field</button>
-          </div>
-        </div>
-      `).join('')}
-      <div>
-        <button type="button" class="btn-secondary" data-action="add-section">+ Add section</button>
-      </div>
+function builderFieldRow(sectionIndex, fieldIndex, field, state) {
+  const typeOptions = FIELD_TYPES.map((type) => `<option value="${type.value}" ${field.type === type.value ? 'selected' : ''}>${type.label}</option>`).join('');
+  const choice = ['select', 'radio', 'checkbox'].includes(field.type);
+  const numeric = ['number', 'decimal'].includes(field.type);
+  const otherFields = allBuilderFields(state).filter((candidate) => candidate.id !== field.id);
+  const ruleEditor = (property, label, enabled) => `<div class="mt-3 rounded-lg bg-slate-50 p-3">
+    <label class="flex items-center gap-2 text-sm font-medium text-slate-700"><input type="checkbox" data-action="condition-enabled" data-prop="${property}" data-s="${sectionIndex}" data-f="${fieldIndex}" ${enabled ? 'checked' : ''}/> ${label}</label>
+    ${enabled ? renderConditionGroup(field, property, '', state, sectionIndex, fieldIndex) : ''}
+    ${enabled ? `<p class="mt-2 text-xs text-slate-600"><span class="font-semibold">Rule:</span> ${esc(summarizeCondition(field[property], state))}</p>` : ''}
+    ${enabled && !otherFields.length ? '<p class="mt-2 text-xs text-amber-700">Add another question before configuring a rule.</p>' : ''}
+  </div>`;
+  return `<div class="rounded-lg border border-slate-200 p-4 bg-white" data-s="${sectionIndex}" data-f="${fieldIndex}">
+    <div class="flex items-start justify-between gap-3 mb-3"><p class="text-sm font-medium text-slate-700">Question ${fieldIndex + 1}</p><div class="flex gap-3"><button type="button" class="text-sm text-brand-700" data-action="duplicate-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Duplicate</button><button type="button" class="text-sm text-red-600" data-action="remove-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Remove</button></div></div>
+    <div class="grid gap-3 sm:grid-cols-2">
+      <div><label class="label">Question label</label><input class="input" data-action="field-label" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.label)}" placeholder="Question text" /></div>
+      <div><label class="label">Answer type</label><select class="input" data-action="field-type" data-s="${sectionIndex}" data-f="${fieldIndex}">${typeOptions}</select></div>
+      <div><label class="label">Answer key</label><input class="input font-mono text-xs" data-action="field-key" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.key)}" placeholder="auto_generated_key" /></div>
+      <div><label class="label">Research code (optional)</label><input class="input" data-action="field-code" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.code)}" placeholder="e.g. B19" /></div>
     </div>
-  `;
+    <div class="mt-3"><label class="label">Instructions / help text</label><textarea class="input" rows="2" data-action="field-help" data-s="${sectionIndex}" data-f="${fieldIndex}">${esc(field.helpText)}</textarea></div>
+    ${choice ? `<div class="mt-3"><label class="label">Options (one per line; use <code>Label | stored_value</code> to customize values)</label><textarea class="input" rows="3" data-action="field-options" data-s="${sectionIndex}" data-f="${fieldIndex}" placeholder="Yes | 1&#10;No | 2">${esc(field.optionsText)}</textarea><label class="mt-2 flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" data-action="field-other" data-s="${sectionIndex}" data-f="${fieldIndex}" ${field.allowOther ? 'checked' : ''}/> Include “Other, specify” text</label></div>` : ''}
+    ${numeric ? `<div class="mt-3 grid gap-3 sm:grid-cols-2"><div><label class="label">Minimum</label><input class="input" type="number" data-action="field-min" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.min)}" /></div><div><label class="label">Maximum</label><input class="input" type="number" data-action="field-max" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.max)}" /></div></div>` : ''}
+    ${['text','textarea','email','phone'].includes(field.type) ? `<div class="mt-3 grid gap-3 sm:grid-cols-2"><div><label class="label">Minimum length</label><input class="input" type="number" min="0" data-action="field-min-length" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.minLength)}" /></div><div><label class="label">Maximum length</label><input class="input" type="number" min="0" data-action="field-max-length" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.maxLength)}" /></div></div>` : ''}
+    <div class="mt-3 grid gap-3 sm:grid-cols-2"><div><label class="label">Placeholder (optional)</label><input class="input" data-action="field-placeholder" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.placeholder)}" /></div><div><label class="label">Default answer</label>${choice ? (field.type === 'checkbox' ? `<select class="input" multiple size="3" data-action="field-default" data-s="${sectionIndex}" data-f="${fieldIndex}">${[...parseOptionLines(field.optionsText), ...(field.allowOther ? [{ label: 'Other, specify', value: '__other__' }] : [])].map((option) => `<option value="${esc(option.value)}" ${Array.isArray(field.default) && field.default.includes(option.value) ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>` : `<select class="input" data-action="field-default" data-s="${sectionIndex}" data-f="${fieldIndex}"><option value="">No default</option>${[...parseOptionLines(field.optionsText), ...(field.allowOther ? [{ label: 'Other, specify', value: '__other__' }] : [])].map((option) => `<option value="${esc(option.value)}" ${String(field.default) === option.value ? 'selected' : ''}>${esc(option.label)}</option>`).join('')}</select>`) : field.type === 'boolean' ? `<select class="input" data-action="field-default" data-s="${sectionIndex}" data-f="${fieldIndex}"><option value="">No default</option><option value="true" ${field.default === true ? 'selected' : ''}>Yes</option><option value="false" ${field.default === false ? 'selected' : ''}>No</option></select>` : `<input class="input" type="${['number','decimal'].includes(field.type) ? 'number' : field.type === 'date' ? 'date' : 'text'}" ${field.type === 'decimal' ? 'step="any"' : ''} data-action="field-default" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.default)}" />`}</div></div>
+    <div class="mt-3 flex flex-wrap gap-4"><label class="flex items-center gap-2 text-sm text-slate-700"><input type="checkbox" data-action="field-required" data-s="${sectionIndex}" data-f="${fieldIndex}" ${field.required ? 'checked' : ''}/> Always required</label></div>
+    ${ruleEditor('visibleWhen', 'Show this question only when…', !!field.visibleWhen)}
+    ${ruleEditor('requiredWhen', 'Make required only when…', !!field.requiredWhen)}
+    <div class="mt-3 flex gap-2"><button type="button" class="btn-secondary text-xs" data-action="move-field-up" data-s="${sectionIndex}" data-f="${fieldIndex}" ${fieldIndex === 0 ? 'disabled' : ''}>Move up</button><button type="button" class="btn-secondary text-xs" data-action="move-field-down" data-s="${sectionIndex}" data-f="${fieldIndex}" ${fieldIndex === state.sections[sectionIndex].fields.length - 1 ? 'disabled' : ''}>Move down</button></div>
+  </div>`;
 }
-
+function renderBuilder(state, containerId) {
+  const el = document.getElementById(containerId); if (!el) return;
+  el.innerHTML = `<div class="space-y-6">${state.sections.map((section, si) => `
+    <section class="rounded-xl border border-slate-200 p-4" data-section-index="${si}">
+      <div class="grid gap-3 sm:grid-cols-2 mb-4"><div><label class="label">Section title</label><input class="input" data-action="section-title" data-s="${si}" value="${esc(section.title)}" /></div><div><label class="label">Section instructions (optional)</label><input class="input" data-action="section-description" data-s="${si}" value="${esc(section.description)}" /></div></div>
+      <div class="space-y-3">${section.fields.map((field, fi) => builderFieldRow(si, fi, field, state)).join('')}</div>
+      <div class="mt-4 flex flex-wrap gap-2"><button type="button" class="btn-secondary" data-action="add-field" data-s="${si}">+ Add question</button>${state.sections.length > 1 ? `<button type="button" class="btn-secondary text-red-700" data-action="remove-section" data-s="${si}">Remove section</button>` : ''}<button type="button" class="btn-secondary" data-action="move-section-up" data-s="${si}" ${si === 0 ? 'disabled' : ''}>Section up</button><button type="button" class="btn-secondary" data-action="move-section-down" data-s="${si}" ${si === state.sections.length - 1 ? 'disabled' : ''}>Section down</button></div>
+    </section>`).join('')}<button type="button" class="btn-secondary" data-action="add-section">+ Add section</button></div>`;
+}
+function setAtPath(root, path, value) {
+  const parts = path.split('.').filter(Boolean).map(Number); const last = parts.pop();
+  let target = root; for (const part of parts) target = target.conditions[part];
+  if (last == null) return;
+  const condition = target.conditions[last];
+  if (value === null) target.conditions.splice(last, 1);
+  else Object.assign(condition, value);
+}
 function bindBuilder(state, containerId, onChange) {
-  const el = document.getElementById(containerId);
-  if (!el) return;
-
-  const rerender = () => { renderBuilder(state, containerId); bindBuilder(state, containerId, onChange); onChange && onChange(); };
-
-  el.onclick = (e) => {
-    const btn = e.target.closest('[data-action]');
-    if (!btn) return;
-    const action = btn.dataset.action;
-    const si = Number(btn.dataset.s);
-    const fi = Number(btn.dataset.f);
-    if (action === 'add-field') { state.sections[si].fields.push(defaultField()); rerender(); }
-    if (action === 'remove-field') { state.sections[si].fields.splice(fi, 1); rerender(); }
-    if (action === 'add-section') { state.sections.push({ title: `Section ${state.sections.length + 1}`, fields: [] }); rerender(); }
-    if (action === 'remove-section') { state.sections.splice(si, 1); rerender(); }
-  };
-
-  el.oninput = (e) => {
-    const t = e.target;
-    const action = t.dataset.action;
-    if (!action) return;
-    const si = Number(t.dataset.s);
-    const fi = Number(t.dataset.f);
-    if (action === 'section-title') state.sections[si].title = t.value;
-    if (action === 'field-label') {
-      const f = state.sections[si].fields[fi];
-      const wasAuto = !f.key || f.key === slugKey(f.label);
-      f.label = t.value;
-      if (wasAuto) { f.key = slugKey(t.value); const keyInput = el.querySelector(`[data-action="field-key"][data-s="${si}"][data-f="${fi}"]`); if (keyInput) keyInput.value = f.key; }
+  const el = document.getElementById(containerId); if (!el) return;
+  const rerender = () => { renderBuilder(state, containerId); bindBuilder(state, containerId, onChange); onChange?.(); };
+  el.onclick = (event) => {
+    const button = event.target.closest('[data-action]'); if (!button) return;
+    const { action, prop, path = '' } = button.dataset; const si = Number(button.dataset.s); const fi = Number(button.dataset.f);
+    if (action === 'add-section') state.sections.push({ id: ownId(), title: `Section ${state.sections.length + 1}`, description: '', fields: [] });
+    else if (action === 'remove-section') {
+      const [removedSection] = state.sections.splice(si, 1); const removedKeys = new Set(removedSection.fields.map((field) => field.key));
+      const clean = (group) => { if (!group?.conditions) return null; group.conditions = group.conditions.filter((term) => term.conditions ? !!clean(term) : !removedKeys.has(term.fieldKey)); return group.conditions.length ? group : null; };
+      allBuilderFields(state).forEach((candidate) => { candidate.visibleWhen = clean(candidate.visibleWhen); candidate.requiredWhen = clean(candidate.requiredWhen); });
     }
-    if (action === 'field-key') state.sections[si].fields[fi].key = t.value;
-    if (action === 'field-type') { state.sections[si].fields[fi].type = t.value; rerender(); return; }
-    if (action === 'field-required') state.sections[si].fields[fi].required = t.checked;
-    if (action === 'field-options') state.sections[si].fields[fi].optionsText = t.value;
-    if (action === 'field-min') state.sections[si].fields[fi].min = t.value;
-    if (action === 'field-max') state.sections[si].fields[fi].max = t.value;
-    if (action === 'field-placeholder') state.sections[si].fields[fi].placeholder = t.value;
-    onChange && onChange();
+    else if (action === 'move-section-up' && si > 0) [state.sections[si - 1], state.sections[si]] = [state.sections[si], state.sections[si - 1]];
+    else if (action === 'move-section-down' && si < state.sections.length - 1) [state.sections[si + 1], state.sections[si]] = [state.sections[si], state.sections[si + 1]];
+    else if (action === 'add-field') state.sections[si].fields.push(defaultField());
+    else if (action === 'remove-field') {
+      const [removed] = state.sections[si].fields.splice(fi, 1); const oldKey = removed.key;
+      const clean = (group) => { if (!group?.conditions) return null; group.conditions = group.conditions.filter((term) => term.conditions ? !!clean(term) : term.fieldKey !== oldKey); return group.conditions.length ? group : null; };
+      allBuilderFields(state).forEach((candidate) => { candidate.visibleWhen = clean(candidate.visibleWhen); candidate.requiredWhen = clean(candidate.requiredWhen); });
+    }
+    else if (action === 'duplicate-field') { const copy = structuredClone(state.sections[si].fields[fi]); copy.id = ownId(); copy.key = `${copy.key || slugKey(copy.label)}_copy`; state.sections[si].fields.splice(fi + 1, 0, copy); }
+    else if (action === 'move-field-up' && fi > 0) [state.sections[si].fields[fi - 1], state.sections[si].fields[fi]] = [state.sections[si].fields[fi], state.sections[si].fields[fi - 1]];
+    else if (action === 'move-field-down' && fi < state.sections[si].fields.length - 1) [state.sections[si].fields[fi + 1], state.sections[si].fields[fi]] = [state.sections[si].fields[fi], state.sections[si].fields[fi + 1]];
+    else if (action === 'condition-add' || action === 'condition-add-group') { const group = resolveConditionGroup(state.sections[si].fields[fi], prop, path); if (action === 'condition-add') { const term = newConditionField(state, state.sections[si].fields[fi]); if (term) group.conditions.push(term); } else group.conditions.push({ logic: 'and', conditions: [] }); }
+    else if (action === 'condition-remove') { const field = state.sections[si].fields[fi]; if (!path) field[prop] = null; else setAtPath(field[prop], path, null); }
+    else return;
+    rerender();
+  };
+  el.onchange = (event) => {
+    const input = event.target; const { action, prop, path = '' } = input.dataset; if (!action) return;
+    const si = Number(input.dataset.s); const fi = Number(input.dataset.f); const field = state.sections[si]?.fields[fi];
+    if (action === 'condition-enabled') { field[prop] = input.checked ? { logic: 'and', conditions: [] } : null; rerender(); return; }
+    if (action === 'condition-logic') { resolveConditionGroup(field, prop, path).logic = input.value; rerender(); return; }
+    if (action === 'condition-field') { setAtPath(field[prop], path, { fieldKey: input.value, operator: 'equals', value: '' }); rerender(); return; }
+    if (action === 'condition-operator') { setAtPath(field[prop], path, { operator: input.value }); rerender(); return; }
+    if (action === 'condition-value') { setAtPath(field[prop], path, { value: input.value }); onChange?.(); return; }
+    if (action === 'field-type') { field.type = input.value; rerender(); return; }
+    if (action === 'field-required') field.required = input.checked;
+    else if (action === 'field-other') field.allowOther = input.checked;
+    else if (action === 'section-title') state.sections[si].title = input.value;
+    else if (action === 'section-description') state.sections[si].description = input.value;
+    else if (action === 'field-label') {
+      const automatic = !field.key || field.key === slugKey(field.label); const oldKey = field.key; field.label = input.value;
+      if (automatic) {
+        field.key = slugKey(input.value);
+        const remap = (group) => (group?.conditions || []).forEach((term) => term.conditions ? remap(term) : (term.fieldKey === oldKey ? term.fieldKey = field.key : null));
+        allBuilderFields(state).forEach((candidate) => { remap(candidate.visibleWhen); remap(candidate.requiredWhen); });
+      }
+    }
+    else if (action === 'field-key') {
+      const oldKey = field.key; field.key = input.value;
+      const remap = (group) => (group?.conditions || []).forEach((term) => term.conditions ? remap(term) : (term.fieldKey === oldKey ? term.fieldKey = field.key : null));
+      allBuilderFields(state).forEach((candidate) => { remap(candidate.visibleWhen); remap(candidate.requiredWhen); });
+    }
+    else if (action === 'field-code') field.code = input.value;
+    else if (action === 'field-help') field.helpText = input.value;
+    else if (action === 'field-options') field.optionsText = input.value;
+    else if (action === 'field-min') field.min = input.value;
+    else if (action === 'field-max') field.max = input.value;
+    else if (action === 'field-min-length') field.minLength = input.value;
+    else if (action === 'field-max-length') field.maxLength = input.value;
+    else if (action === 'field-placeholder') field.placeholder = input.value;
+    else if (action === 'field-default') {
+      if (field.type === 'checkbox') field.default = [...input.selectedOptions].map((option) => option.value);
+      else if (field.type === 'boolean') field.default = input.value === '' ? undefined : input.value === 'true';
+      else if (['number','decimal'].includes(field.type)) field.default = input.value === '' ? '' : Number(input.value);
+      else field.default = input.value;
+      onChange?.(); return;
+    }
+    else return;
+    if (action === 'field-label' || action === 'field-type' || action === 'field-options' || action === 'field-key') { rerender(); return; }
+    onChange?.();
   };
 }
-
 function buildDefinitionFromBuilder(state, formTitle) {
   return {
-    title: formTitle || state.title || 'Form',
-    version: 1,
-    sections: state.sections.map((s) => ({
-      title: s.title || 'Section',
-      fields: s.fields.map((f, idx) => {
-        const key = (f.key || slugKey(f.label) || `field_${idx + 1}`).trim();
-        const field = {
-          key,
-          label: (f.label || key).trim(),
-          type: f.type || 'text',
-          required: !!f.required,
-        };
-        if (f.placeholder) field.placeholder = f.placeholder;
-        if (f.type === 'select' || f.type === 'radio') {
-          field.options = String(f.optionsText || '')
-            .split(',')
-            .map((x) => x.trim())
-            .filter(Boolean)
-            .map((x) => ({ label: x, value: slugKey(x) || x }));
-        }
-        if ((f.type === 'number' || f.type === 'decimal') && (f.min !== '' || f.max !== '')) {
-          field.validation = {};
-          if (f.min !== '' && f.min !== undefined) field.validation.min = Number(f.min);
-          if (f.max !== '' && f.max !== undefined) field.validation.max = Number(f.max);
-        }
-        return field;
-      }),
-    })),
+    title: formTitle || state.title || 'Form', version: 1,
+    sections: state.sections.map((section) => ({ id: section.id || ownId(), title: section.title || 'Section', description: section.description || '', fields: section.fields.map((field) => {
+      const key = (field.key || slugKey(field.label)).trim(); const out = {
+        id: field.id || ownId(), key, code: field.code?.trim() || null, label: field.label.trim(), type: field.type,
+        required: !!field.required, helpText: field.helpText || '', placeholder: field.placeholder || '',
+      };
+      if (field.default !== '' && field.default !== undefined && field.default !== null) out.default = field.default;
+      if (['select','radio','checkbox'].includes(field.type)) { out.options = parseOptionLines(field.optionsText); out.allowOther = !!field.allowOther; }
+      if (['number','decimal','text','textarea','email','phone'].includes(field.type)) {
+        const validation = {}; if (field.min !== '') validation.min = Number(field.min); if (field.max !== '') validation.max = Number(field.max);
+        if (field.minLength !== '') validation.minLength = Number(field.minLength); if (field.maxLength !== '') validation.maxLength = Number(field.maxLength);
+        if (Object.keys(validation).length) out.validation = validation;
+      }
+      if (field.visibleWhen) out.visibleWhen = field.visibleWhen;
+      if (field.requiredWhen) out.requiredWhen = field.requiredWhen;
+      return out;
+    }) })),
   };
+}
+
+function validateBuilderDefinition(definition) {
+  const errors = [];
+  const fields = definition.sections.flatMap((section) => section.fields || []);
+  if (!definition.sections.length) errors.push('Add at least one section.');
+  if (definition.sections.some((section) => !section.title.trim())) errors.push('Every section needs a title.');
+  if (fields.some((field) => !field.key.trim())) errors.push('Every question needs an answer key.');
+  if (fields.some((field) => !field.label.trim())) errors.push('Every question needs a label.');
+  const keys = fields.map((field) => field.key);
+  if (new Set(keys).size !== keys.length) errors.push('Answer keys must be unique.');
+  const ids = [...definition.sections.map((section) => section.id), ...fields.map((field) => field.id)];
+  if (new Set(ids).size !== ids.length) errors.push('Section and question IDs must be unique.');
+  for (const field of fields) {
+    if (['select','radio','checkbox'].includes(field.type)) {
+      const values = (field.options || []).map((option) => option.value);
+      if (!values.length) errors.push(`${field.code ? `${field.code}: ` : ''}${field.label || field.key} needs at least one option.`);
+      if (new Set(values).size !== values.length) errors.push(`${field.label || field.key} option values must be unique.`);
+    }
+    for (const property of ['visibleWhen','requiredWhen']) if (field[property] && !field[property].conditions?.length) errors.push(`${field.label || field.key}: complete or disable the ${property === 'visibleWhen' ? 'visibility' : 'requiredness'} rule.`);
+  }
+  return errors;
 }
 
 /* ---------------------------------- Forms --------------------------------- */
@@ -782,6 +863,7 @@ async function newFormPage({ params }) {
     const title = document.getElementById('form-title').value || 'New Form';
     const def = buildDefinitionFromBuilder(builderState, title);
     document.getElementById('builder-preview').innerHTML = renderDefinition(def);
+    bindQuestionnaire(document.getElementById('builder-preview'), def);
     document.getElementById('builder-json').textContent = JSON.stringify(def, null, 2);
   };
 
@@ -796,12 +878,8 @@ async function newFormPage({ params }) {
     const fd = new FormData(e.currentTarget);
     const title = String(fd.get('title') || '').trim();
     const definition = buildDefinitionFromBuilder(builderState, title);
-    // basic client-side validation
-    const allFields = definition.sections.flatMap(s => s.fields);
-    if (allFields.length === 0) { errEl.className=''; errEl.innerHTML = errorBox('Add at least one field.'); return; }
-    const keys = allFields.map(f => f.key);
-    if (new Set(keys).size !== keys.length) { errEl.className=''; errEl.innerHTML = errorBox('Field keys must be unique.'); return; }
-    if (allFields.some(f => !f.label)) { errEl.className=''; errEl.innerHTML = errorBox('Every field needs a label.'); return; }
+    const definitionErrors = validateBuilderDefinition(definition);
+    if (definitionErrors.length) { errEl.className=''; errEl.innerHTML = errorBox(definitionErrors.join(' ')); return; }
     const submitButton = e.currentTarget.querySelector('[type="submit"]');
     setPending(submitButton, true, 'Creating form...');
     try {
@@ -816,70 +894,8 @@ async function newFormPage({ params }) {
   });
 }
 
-function renderField(field, value) {
-  const key = esc(field.key);
-  const label = esc(field.label || field.key);
-  const req = field.required ? '<span class="text-red-500">*</span>' : '';
-  const help = field.description ? `<p class="mt-1 text-xs text-slate-500">${esc(field.description)}</p>` : '';
-  const common = `name="${key}" id="field_${key}" data-key="${key}"`;
-  const reqAttr = field.required ? 'required' : '';
-  const val = value ?? field.default ?? '';
-
-  if (field.type === 'textarea' || field.type === 'long_text') {
-    return `<div><label class="label" for="field_${key}">${label} ${req}</label><textarea class="input" rows="3" ${common} ${reqAttr}>${esc(val)}</textarea>${help}</div>`;
-  }
-  if (field.type === 'number' || field.type === 'decimal') {
-    const step = field.type === 'decimal' ? 'any' : '1';
-    const min = field.validation?.min ?? ''; const max = field.validation?.max ?? '';
-    return `<div><label class="label" for="field_${key}">${label} ${req}</label><input class="input" type="number" step="${step}" ${min!==''?`min="${min}"`:''} ${max!==''?`max="${max}"`:''} value="${esc(val)}" ${common} ${reqAttr} />${help}</div>`;
-  }
-  if (field.type === 'boolean') {
-    const checked = (val === true || val === 'true') ? 'checked' : '';
-    return `<div class="flex items-center gap-2"><input type="checkbox" class="h-4 w-4 rounded border-slate-300 text-brand-600" ${common} ${checked} /><label class="text-sm text-slate-700" for="field_${key}">${label} ${req}</label></div>${help}`;
-  }
-  if (field.type === 'select' || field.type === 'radio') {
-    const opts = (field.options || []).map(o => {
-      const ov = typeof o === 'string' ? o : o.value;
-      const ol = typeof o === 'string' ? o : (o.label ?? o.value);
-      return { value: ov, label: ol };
-    });
-    if (field.type === 'radio') {
-      return `<div><span class="label">${label} ${req}</span><div class="space-y-2 mt-1">${opts.map(o => `
-        <label class="flex items-center gap-2 text-sm text-slate-700"><input type="radio" name="${key}" value="${esc(o.value)}" ${String(val)===String(o.value)?'checked':''} ${reqAttr}/> ${esc(o.label)}</label>`).join('')}</div>${help}</div>`;
-    }
-    return `<div><label class="label" for="field_${key}">${label} ${req}</label>
-      <select class="input" ${common} ${reqAttr}><option value="">Select...</option>${opts.map(o => `<option value="${esc(o.value)}" ${String(val)===String(o.value)?'selected':''}>${esc(o.label)}</option>`).join('')}</select>${help}</div>`;
-  }
-  if (field.type === 'date') return `<div><label class="label" for="field_${key}">${label} ${req}</label><input class="input" type="date" value="${esc(val)}" ${common} ${reqAttr} />${help}</div>`;
-  if (field.type === 'datetime') return `<div><label class="label" for="field_${key}">${label} ${req}</label><input class="input" type="datetime-local" value="${esc(val)}" ${common} ${reqAttr} />${help}</div>`;
-  // default: text / email / phone
-  const type = field.type === 'email' ? 'email' : field.type === 'phone' || field.type === 'telephone' ? 'tel' : 'text';
-  return `<div><label class="label" for="field_${key}">${label} ${req}</label><input class="input" type="${type}" value="${esc(val)}" ${common} ${reqAttr} placeholder="${esc(field.placeholder||'')}" />${help}</div>`;
-}
-
-function renderDefinition(definition) {
-  const sections = definition?.sections || [];
-  if (!sections.length) return `<p class="text-sm text-slate-500">No sections/fields defined.</p>`;
-  return sections.map((s, si) => `
-    <div class="mb-6">
-      <h3 class="text-base font-semibold text-slate-900 mb-3">${esc(s.title || 'Section ' + (si+1))}</h3>
-      <div class="space-y-4">${(s.fields||[]).map(f => renderField(f, undefined)).join('') || '<p class="text-sm text-slate-500">No fields.</p>'}</div>
-    </div>`).join('');
-}
-
-function collectAnswers(definition, formEl) {
-  const answers = {};
-  for (const section of (definition?.sections || [])) {
-    for (const field of (section.fields || [])) {
-      const el = formEl.querySelector(`[data-key="${CSS.escape(field.key)}"]`);
-      if (!el) continue;
-      if (field.type === 'boolean') answers[field.key] = el.checked;
-      else if (field.type === 'number' || field.type === 'decimal') answers[field.key] = el.value === '' ? null : Number(el.value);
-      else answers[field.key] = el.value;
-    }
-  }
-  return answers;
-}
+function renderDefinition(definition) { return renderQuestionnaire(definition); }
+function collectAnswers(definition, root) { return collectFormAnswers(root, definition); }
 
 function formatAnswerValue(value) {
   if (value === null || value === undefined || value === '') return '—';
@@ -888,59 +904,55 @@ function formatAnswerValue(value) {
   return String(value);
 }
 
-function renderAnswersTable(submissions, definition) {
-  if (!submissions.length) return `<p class="text-sm text-slate-500">No submissions yet.</p>`;
-  const fields = (definition?.sections || []).flatMap(s => s.fields || []);
-  const cols = fields.length ? fields : Object.keys(submissions[0].answers || {}).map(k => ({ key: k, label: k }));
-  return `
-    <div class="overflow-x-auto">
-      <table class="min-w-full text-sm">
-        <thead>
-          <tr class="text-left text-slate-500 border-b">
-            <th class="py-2 pr-4">When</th>
-            <th class="py-2 pr-4">By</th>
-            ${cols.map(c => `<th class="py-2 pr-4">${esc(c.label || c.key)}</th>`).join('')}
-            <th class="py-2">Status</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${submissions.map(s => `
-            <tr class="border-b last:border-0 align-top">
-              <td class="py-2 pr-4 text-slate-600 whitespace-nowrap">${esc(fmtDate(s.collected_at || s.created_at))}</td>
-              <td class="py-2 pr-4 text-slate-600">${esc(s.submitter?.email || '—')}</td>
-              ${cols.map(c => `<td class="py-2 pr-4 text-slate-800">${esc(formatAnswerValue(s.answers ? s.answers[c.key] : undefined))}</td>`).join('')}
-              <td class="py-2">${badge(s.status, s.status === 'submitted' ? 'green' : 'slate')}</td>
-            </tr>`).join('')}
-        </tbody>
-      </table>
-    </div>`;
+function definitionFields(definition) { return (definition?.sections || []).flatMap((section) => section.fields || []); }
+function unionSubmissionFields(submissions) {
+  const columns = new Map();
+  for (const submission of submissions) {
+    const fields = definitionFields(submission.formVersion?.definition);
+    if (fields.length) {
+      for (const field of fields) {
+        const id = field.code || field.key;
+        if (!columns.has(id)) columns.set(id, { id, code: field.code || '', label: field.label || field.key, byVersion: new Map() });
+        columns.get(id).byVersion.set(submission.form_version_id, field.key);
+      }
+    } else {
+      for (const key of Object.keys(submission.answers || {})) if (!key.endsWith('__other') && !columns.has(key)) columns.set(key, { id: key, code: '', label: key, byVersion: new Map([[submission.form_version_id, key]]) });
+    }
+  }
+  return [...columns.values()];
 }
-
-function exportSubmissionsExcel(submissions, definition, formTitle) {
-  const fields = (definition?.sections || []).flatMap(s => s.fields || []);
-  const cols = fields.length ? fields : Object.keys((submissions[0] && submissions[0].answers) || {}).map(k => ({ key: k, label: k }));
-  const header = ['Submitted at', 'Submitted by', ...cols.map(c => c.label || c.key), 'Status'];
-  const rows = submissions.map(s => [
-    fmtDate(s.collected_at || s.created_at),
-    s.submitter?.email || '',
-    ...cols.map(c => formatAnswerValue(s.answers ? s.answers[c.key] : undefined)),
-    s.status || ''
+function answerForColumn(submission, column) {
+  const key = column.byVersion.get(submission.form_version_id) || column.id;
+  const base = submission.answers?.[key];
+  const other = submission.answers?.[`${key}__other`];
+  return other ? `${formatAnswerValue(base)}: ${other}` : formatAnswerValue(base);
+}
+function renderAnswersTable(submissions) {
+  if (!submissions.length) return `<p class="text-sm text-slate-500">No submissions yet.</p>`;
+  const columns = unionSubmissionFields(submissions);
+  return `<div class="overflow-x-auto"><table class="min-w-full text-sm"><thead><tr class="text-left text-slate-500 border-b">
+    <th class="py-2 pr-4">When</th><th class="py-2 pr-4">By</th><th class="py-2 pr-4">Version</th>
+    ${columns.map((column) => `<th class="py-2 pr-4"><span class="block">${esc(column.label)}</span>${column.code ? `<span class="font-mono text-xs text-brand-700">${esc(column.code)}</span>` : ''}</th>`).join('')}<th class="py-2">Status</th>
+  </tr></thead><tbody>${submissions.map((submission) => `<tr class="border-b last:border-0 align-top">
+    <td class="py-2 pr-4 text-slate-600 whitespace-nowrap">${esc(fmtDate(submission.collected_at || submission.created_at))}</td>
+    <td class="py-2 pr-4 text-slate-600">${esc(submission.submitter?.email || '—')}</td>
+    <td class="py-2 pr-4 text-slate-600">v${esc(submission.formVersion?.version_number || '?')}</td>
+    ${columns.map((column) => `<td class="py-2 pr-4 text-slate-800">${esc(answerForColumn(submission, column))}</td>`).join('')}
+    <td class="py-2">${badge(submission.status, submission.status === 'submitted' ? 'green' : 'slate')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function exportSubmissionsExcel(submissions, formTitle) {
+  const columns = unionSubmissionFields(submissions);
+  const header = ['Submitted at', 'Submitted by', 'Form version', ...columns.map((column) => `${column.code ? `${column.code} · ` : ''}${column.label}`), 'Status'];
+  const rows = submissions.map((submission) => [
+    fmtDate(submission.collected_at || submission.created_at), submission.submitter?.email || '',
+    submission.formVersion?.version_number || '',
+    ...columns.map((column) => answerForColumn(submission, column)), submission.status || '',
   ]);
-  const escapeCsv = (v) => {
-    const str = String(v ?? '');
-    if (/[",\n]/.test(str)) return '"' + str.replace(/"/g, '""') + '"';
-    return str;
-  };
-  const csv = '\uFEFF' + [header, ...rows].map(r => r.map(escapeCsv).join(',')).join('\n');
-  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${slugKey(formTitle || 'submissions')}_submissions.csv`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
+  const escapeCsv = (value) => { const text = String(value ?? ''); return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text; };
+  const csv = '\uFEFF' + [header, ...rows].map((row) => row.map(escapeCsv).join(',')).join('\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+  const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${slugKey(formTitle || 'submissions')}_submissions.csv`;
+  document.body.appendChild(anchor); anchor.click(); anchor.remove(); URL.revokeObjectURL(url);
 }
 
 async function formDetailPage({ params }) {
@@ -949,17 +961,20 @@ async function formDetailPage({ params }) {
   bindLogout();
   try {
     const { form } = await api.get(`/api/forms/${params.id}`);
-    const latest = form.latestVersion || (form.versions && form.versions[0]) || null;
-    const def = latest?.definition || { title: form.title, sections: [{ title: 'General', fields: [] }] };
+    const latest = form.latestVersion || (form.versions && form.versions.find((version) => version.status === 'draft')) || (form.versions && form.versions[0]) || null;
+    const publishedVersion = form.publishedVersion?.status === 'published' ? form.publishedVersion : (form.versions || []).find((version) => version.status === 'published') || null;
+    const builderVersion = latest || publishedVersion;
+    const def = builderVersion?.definition || { title: form.title, sections: [{ id: ownId(), title: 'General', fields: [] }] };
     const builderState = normalizeDef(def);
-    let activeTab = 'collect'; // default: Collect is the primary action
+    const canManageForm = Boolean(latest);
+    let activeTab = 'collect';
 
     const renderTabs = () => `
       <div class="border-b border-slate-200 mb-6">
         <nav class="flex gap-4" aria-label="Form tabs">
           <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'collect' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="collect">Collect data</button>
-          <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'builder' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="builder">Form builder</button>
-          <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'submissions' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="submissions">Submissions</button>
+          ${canManageForm ? `<button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'builder' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="builder">Form builder</button>
+          <button class="tab-btn px-1 py-3 text-sm font-medium border-b-2 ${activeTab === 'submissions' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'}" data-tab="submissions">Submissions</button>` : ''}
         </nav>
       </div>`;
 
@@ -973,8 +988,13 @@ async function formDetailPage({ params }) {
           <button class="btn-primary" id="publish-btn" ${latest ? '' : 'disabled'}>Publish latest version</button>
         </div>
         <div id="builder-host"></div>
+        <div class="mt-6 border-t border-slate-200 pt-5">
+          <h4 class="font-semibold text-slate-900 mb-1">Questionnaire preview</h4>
+          <p class="text-xs text-slate-500 mb-3">Try the form and verify that conditional questions appear as expected.</p>
+          <div id="builder-preview" class="space-y-4"></div>
+        </div>
         <div class="mt-4 flex gap-2">
-          <button class="btn-primary" id="save-version-btn">Save as new version</button>
+          <button class="btn-primary" id="save-version-btn">Save draft version</button>
         </div>
         <div id="form-action-msg" class="mt-3"></div>
         <details class="mt-4">
@@ -986,13 +1006,14 @@ async function formDetailPage({ params }) {
         <h3 class="font-semibold text-slate-900 mb-3">Versions</h3>
         <div class="overflow-x-auto">
           <table class="min-w-full text-sm">
-            <thead><tr class="text-left text-slate-500 border-b"><th class="py-2 pr-4">Version</th><th class="py-2 pr-4">Status</th><th class="py-2 pr-4">Published at</th><th class="py-2">Created</th></tr></thead>
+            <thead><tr class="text-left text-slate-500 border-b"><th class="py-2 pr-4">Version</th><th class="py-2 pr-4">Status</th><th class="py-2 pr-4">Published at</th><th class="py-2 pr-4">Created</th><th class="py-2">Action</th></tr></thead>
             <tbody>${(form.versions||[]).map(v => `
               <tr class="border-b last:border-0">
                 <td class="py-2 pr-4 text-slate-800">v${esc(v.version_number)}</td>
                 <td class="py-2 pr-4">${badge(v.status, v.status==='published'?'green':'slate')}</td>
                 <td class="py-2 pr-4 text-slate-600">${esc(fmtDate(v.published_at))}</td>
-                <td class="py-2 text-slate-600">${esc(fmtDate(v.created_at))}</td>
+                <td class="py-2 pr-4 text-slate-600">${esc(fmtDate(v.created_at))}</td>
+                <td class="py-2">${v.status === 'draft' ? `<button type="button" class="text-sm font-medium text-brand-700 hover:underline" data-publish-version="${esc(v.id)}">Publish</button>` : (v.id === form.published_version_id ? '<span class="text-xs text-emerald-700">Active</span>' : '')}</td>
               </tr>`).join('')}
             </tbody>
           </table>
@@ -1006,7 +1027,7 @@ async function formDetailPage({ params }) {
         <form id="preview-form" class="space-y-4">
           <div id="preview-host"></div>
           <div id="submit-msg" class="hidden"></div>
-          <button class="btn-primary" type="submit">Save submission</button>
+          ${publishedVersion ? '<button class="btn-primary" type="submit">Save submission</button>' : '<p class="rounded-md bg-amber-50 p-3 text-sm text-amber-800">This questionnaire has no published version. Ask a researcher to publish it before data collection.</p>'}
         </form>
       </div>`;
 
@@ -1031,7 +1052,7 @@ async function formDetailPage({ params }) {
             <p class="text-sm font-semibold uppercase tracking-wide text-brand-600">Form</p>
             <h1 class="mt-1 text-2xl sm:text-3xl font-bold tracking-tight text-slate-900">${esc(form.title)}</h1>
             <p class="mt-1 text-slate-600">${esc(form.description || 'No description')}</p>
-            <p class="text-xs text-slate-500 mt-2">Status: ${esc(form.status)} · Latest v${esc(latest?.version_number || '-')} · Published v${esc(form.publishedVersion?.version_number || 'none')}</p>
+            <p class="text-xs text-slate-500 mt-2">Status: ${esc(form.status)} · Latest v${esc(latest?.version_number || publishedVersion?.version_number || '-')} · Published v${esc(publishedVersion?.version_number || 'none')}</p>
           </div>
           ${badge(form.status, form.status === 'published' ? 'green' : 'slate')}
         </div>
@@ -1049,6 +1070,9 @@ async function formDetailPage({ params }) {
         const refreshBuilderPreview = () => {
           const definition = buildDefinitionFromBuilder(builderState, form.title);
           document.getElementById('builder-json').textContent = JSON.stringify(definition, null, 2);
+          const preview = document.getElementById('builder-preview');
+          preview.innerHTML = renderDefinition(definition);
+          bindQuestionnaire(preview, definition);
           return definition;
         };
         renderBuilder(builderState, 'builder-host');
@@ -1060,30 +1084,26 @@ async function formDetailPage({ params }) {
           msg.innerHTML = '';
           const actionButton = event.currentTarget;
           const definition = buildDefinitionFromBuilder(builderState, form.title);
-          const allFields = definition.sections.flatMap(s => s.fields);
-          if (allFields.length === 0) { msg.innerHTML = errorBox('Add at least one field.'); return; }
-          const keys = allFields.map(f => f.key);
-          if (new Set(keys).size !== keys.length) { msg.innerHTML = errorBox('Field keys must be unique.'); return; }
-          if (allFields.some(f => !f.label)) { msg.innerHTML = errorBox('Every field needs a label.'); return; }
+          const definitionErrors = validateBuilderDefinition(definition);
+          if (definitionErrors.length) { msg.innerHTML = errorBox(definitionErrors.join(' ')); return; }
           setPending(actionButton, true, 'Saving version...');
           try {
             await api.post(`/api/forms/${form.id}/versions`, { definition });
             msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">New version saved.</div>`;
             await formDetailPage({ params });
-          } catch (err) { msg.innerHTML = errorBox(err.message); setPending(actionButton, false); }
+          } catch (err) { msg.innerHTML = errorBox([err.message, ...(err.data?.error?.details || [])].join(' ')); setPending(actionButton, false); }
         });
 
-        const publishBtn = document.getElementById('publish-btn');
-        publishBtn.addEventListener('click', async (event) => {
-          msg.innerHTML = '';
-          const actionButton = event.currentTarget;
-          setPending(actionButton, true, 'Publishing...');
+        const publishVersionById = async (versionId, actionButton) => {
+          msg.innerHTML = ''; setPending(actionButton, true, 'Publishing...');
           try {
-            await api.post(`/api/forms/${form.id}/versions/${latest.id}/publish`, {});
-            msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">Version published.</div>`;
+            await api.post(`/api/forms/${form.id}/versions/${versionId}/publish`, {});
+            msg.innerHTML = `<div class="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700">Published version updated.</div>`;
             await formDetailPage({ params });
-          } catch (err) { msg.innerHTML = errorBox(err.message); setPending(actionButton, false); }
-        });
+          } catch (err) { msg.innerHTML = errorBox([err.message, ...(err.data?.error?.details || [])].join(' ')); setPending(actionButton, false); }
+        };
+        document.getElementById('publish-btn').addEventListener('click', (event) => publishVersionById(latest.id, event.currentTarget));
+        document.querySelectorAll('[data-publish-version]').forEach((button) => button.addEventListener('click', (event) => publishVersionById(event.currentTarget.dataset.publishVersion, event.currentTarget)));
       } else if (activeTab === 'submissions') {
         tabContent.innerHTML = renderSubmissionsTab();
         let lastSubs = [];
@@ -1094,16 +1114,14 @@ async function formDetailPage({ params }) {
           try {
             const data = await api.get(`/api/submissions/project/${form.project_id}?form_id=${encodeURIComponent(form.id)}`);
             lastSubs = data.submissions || [];
-            const defNow = buildDefinitionFromBuilder(builderState, form.title);
             subsHost.innerHTML = `
               <div class="mb-3 flex justify-end">
                 <button class="btn-secondary" id="export-excel-btn" type="button" ${lastSubs.length ? '' : 'disabled'}>Export to Excel (CSV)</button>
               </div>
-              ${renderAnswersTable(lastSubs, defNow)}
+              ${renderAnswersTable(lastSubs)}
             `;
             document.getElementById('export-excel-btn').addEventListener('click', () => {
-              const defNow2 = buildDefinitionFromBuilder(builderState, form.title);
-              exportSubmissionsExcel(lastSubs, defNow2, form.title);
+              exportSubmissionsExcel(lastSubs, form.title);
             });
           } catch (err) {
             subsHost.innerHTML = errorBox(err.message);
@@ -1114,24 +1132,32 @@ async function formDetailPage({ params }) {
       } else {
         // Collect tab (default)
         tabContent.innerHTML = renderCollectTab();
-        const definition = buildDefinitionFromBuilder(builderState, form.title);
-        document.getElementById('preview-host').innerHTML = renderDefinition(definition);
+        const definition = publishedVersion?.definition;
+        if (definition) {
+          document.getElementById('preview-host').innerHTML = renderDefinition(definition);
+          bindQuestionnaire(document.getElementById('preview-host'), definition);
+        }
         document.getElementById('preview-form').addEventListener('submit', async (e) => {
           e.preventDefault();
           const formEl = e.currentTarget;
           const submitMsg = document.getElementById('submit-msg');
           const submitButton = formEl.querySelector('[type="submit"]');
           submitMsg.classList.add('hidden');
-          if (!latest) { submitMsg.className=''; submitMsg.innerHTML = errorBox('This form has no version to submit against.'); return; }
-          const defNow = buildDefinitionFromBuilder(builderState, form.title);
+          if (!publishedVersion || !definition) { submitMsg.className=''; submitMsg.innerHTML = errorBox('This form has no published version to submit against.'); return; }
+          const answers = collectAnswers(definition, formEl);
+          const validationErrors = validateFormAnswers(definition, answers);
+          if (validationErrors.length) {
+            submitMsg.className = 'rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700';
+            submitMsg.innerHTML = `<ul class="list-disc pl-5">${validationErrors.map((message) => `<li>${esc(message)}</li>`).join('')}</ul>`;
+            return;
+          }
           setPending(submitButton, true, 'Saving submission...');
           try {
-            const answers = collectAnswers(defNow, formEl);
             const payload = {
               client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
               project_id: form.project_id,
               form_id: form.id,
-              form_version_id: latest.id,
+              form_version_id: publishedVersion.id,
               answers,
               status: 'submitted',
               collected_at: new Date().toISOString(),
@@ -1141,9 +1167,10 @@ async function formDetailPage({ params }) {
             submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
             submitMsg.textContent = 'Submission saved.';
             formEl.reset();
+            document.getElementById('preview-host')?._resetQuestionnaire?.();
             setPending(submitButton, false);
           } catch (err) {
-            submitMsg.className = ''; submitMsg.innerHTML = errorBox(err.message);
+            submitMsg.className = ''; submitMsg.innerHTML = errorBox([err.message, ...(err.data?.error?.details || [])].join(' '));
             setPending(submitButton, false);
           }
         });

@@ -57,6 +57,7 @@ app.use('/api', apiLimiter);
 
 // Serve frontend source modules (js) and the public PWA shell.
 app.use('/js', express.static(path.join(frontendSrc, 'js')));
+app.use('/shared', express.static(path.join(projectRoot, 'shared')));
 app.use(express.static(frontendDist));
 
 // API routes live under /api. A bare /api request returns a small index.

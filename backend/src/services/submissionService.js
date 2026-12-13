@@ -2,6 +2,7 @@ import db from '../models/index.js';
 import ApiError from '../utils/ApiError.js';
 import { newId } from '../utils/ids.js';
 import { assertProjectAccess } from './projectService.js';
+import { validateAnswers } from './formDefinitionService.js';
 
 export async function createSubmission(payload, actorUserId) {
   const { client_submission_id, project_id, form_id, form_version_id, answers, status, collected_at, submitted_at, device_id } = payload || {};
@@ -14,7 +15,9 @@ export async function createSubmission(payload, actorUserId) {
   const form = await db.Form.findByPk(form_id);
   if (!form || form.project_id !== project_id) throw new ApiError(400, 'Form does not belong to project');
   const version = await db.FormVersion.findOne({ where: { id: form_version_id, form_id } });
-  if (!version) throw new ApiError(400, 'Invalid form_version_id for form');
+  if (!version || version.status !== 'published') throw new ApiError(400, 'Submissions require a published form version belonging to this form');
+  const validation = validateAnswers(version.definition, answers);
+  if (validation.errors.length) throw new ApiError(400, 'Submission answers are invalid.', validation.errors);
 
   // Idempotency: if the same client submission already exists, return it.
   const existing = await db.Submission.findOne({ where: { client_submission_id } });
@@ -31,8 +34,8 @@ export async function createSubmission(payload, actorUserId) {
     form_version_id,
     submitted_by: actorUserId,
     device_id: device_id || null,
-    answers,
-    status: ['draft', 'submitted', 'validated', 'rejected'].includes(status) ? status : 'submitted',
+    answers: validation.answers,
+    status: 'submitted',
     collected_at: collected_at ? new Date(collected_at) : null,
     submitted_at: submitted_at ? new Date(submitted_at) : new Date(),
     synced_at: new Date(),
@@ -50,7 +53,7 @@ export async function listSubmissionsForProject(projectId, actorUserId, { form_i
     include: [
       { model: db.User, as: 'submitter', attributes: ['id', 'first_name', 'last_name', 'email'] },
       { model: db.Form, as: 'form', attributes: ['id', 'title'] },
-      { model: db.FormVersion, as: 'formVersion', attributes: ['id', 'version_number'] },
+      { model: db.FormVersion, as: 'formVersion', attributes: ['id', 'version_number', 'definition'] },
     ],
     order: [['created_at', 'DESC']],
     limit: 500,
