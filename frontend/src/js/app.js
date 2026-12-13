@@ -669,7 +669,7 @@ function builderFieldRow(sectionIndex, fieldIndex, field, state) {
   return `<details class="rounded-lg border border-slate-200 bg-white" data-builder-field="${esc(field.id)}" data-s="${sectionIndex}" data-f="${fieldIndex}" ${state.openFields.has(field.id) ? 'open' : ''}>
       <summary class="cursor-pointer list-none p-3 flex items-start justify-between gap-3">
       <span class="min-w-0"><span class="block text-base font-medium text-slate-800 truncate" title="${esc(summaryLabel)}">${esc(summaryLabel)}</span><span class="block mt-1 text-sm text-slate-500">${esc(summaryMeta)}</span></span>
-      <span class="flex shrink-0 items-center gap-3"><span class="text-sm text-brand-700">Edit</span><span class="text-base text-brand-700" aria-hidden="true">⌄</span></span>
+      <span class="flex shrink-0 items-center gap-3"><span class="text-sm text-brand-700" data-collapse-label>${state.openFields.has(field.id) ? 'Collapse' : 'Edit'}</span><span class="text-base text-brand-700" data-collapse-arrow aria-hidden="true">⌄</span></span>
     </summary>
     <div class="border-t border-slate-100 p-4" data-s="${sectionIndex}" data-f="${fieldIndex}">
     <div class="flex items-start justify-between gap-3 mb-3"><p class="text-sm font-medium text-slate-700">Question ${fieldIndex + 1}</p><div class="flex gap-3"><button type="button" class="text-sm text-brand-700" data-action="duplicate-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Duplicate</button><button type="button" class="text-sm text-red-600" data-action="remove-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Remove</button></div></div>
@@ -696,7 +696,7 @@ function renderBuilder(state, containerId) {
   el.classList.add('form-builder');
   el.innerHTML = `<div class="space-y-3">${state.sections.map((section, si) => `
     <details class="rounded-xl border border-slate-200 bg-white" data-builder-section="${esc(section.id)}" ${state.openSections.has(section.id) ? 'open' : ''}>
-      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-lg font-medium text-slate-800 truncate" title="${esc(section.title || `Section ${si + 1}`)}">${esc(section.title || `Section ${si + 1}`)}</span><span class="block text-sm text-slate-500 truncate max-w-xl">${section.fields.length} ${section.fields.length === 1 ? 'question' : 'questions'}${section.description ? ` · ${esc(section.description)}` : ''}</span></span><span class="shrink-0 text-sm text-brand-700">Edit section⌄</span></summary>
+      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-lg font-medium text-slate-800 truncate" title="${esc(section.title || `Section ${si + 1}`)}">${esc(section.title || `Section ${si + 1}`)}</span><span class="block text-sm text-slate-500 truncate max-w-xl">${section.fields.length} ${section.fields.length === 1 ? 'question' : 'questions'}${section.description ? ` · ${esc(section.description)}` : ''}</span></span><span class="shrink-0 text-sm text-brand-700"><span data-collapse-label>${state.openSections.has(section.id) ? 'Collapse section' : 'Open section'}</span> <span data-collapse-arrow aria-hidden="true">⌄</span></span></summary>
       <div class="border-t border-slate-100 p-4" data-section-index="${si}">
       <div class="grid gap-3 sm:grid-cols-2 mb-4"><div><label class="label">Section title</label><input class="input" data-action="section-title" data-s="${si}" value="${esc(section.title)}" /></div><div><label class="label">Section instructions (optional)</label><input class="input" data-action="section-description" data-s="${si}" value="${esc(section.description)}" /></div></div>
       <div class="space-y-3">${section.fields.map((field, fi) => builderFieldRow(si, fi, field, state)).join('')}</div>
@@ -704,10 +704,16 @@ function renderBuilder(state, containerId) {
       </div>
     </details>`).join('')}<button type="button" class="btn-secondary" data-action="add-section">+ Add section</button></div>`;
   el.querySelectorAll('[data-builder-section]').forEach((details) => details.addEventListener('toggle', () => {
+    details.querySelector('[data-collapse-label]').textContent = details.open ? 'Collapse section' : 'Open section';
     state.openSections = new Set([...el.querySelectorAll('[data-builder-section][open]')].map((node) => node.dataset.builderSection));
   }));
   el.querySelectorAll('[data-builder-field]').forEach((details) => details.addEventListener('toggle', () => {
+    details.querySelector('[data-collapse-label]').textContent = details.open ? 'Collapse' : 'Edit';
     if (details.open) details.parentElement.querySelectorAll('[data-builder-field][open]').forEach((node) => { if (node !== details) node.open = false; });
+    details.parentElement.querySelectorAll('[data-builder-field]').forEach((node) => {
+      const label = node.querySelector('[data-collapse-label]');
+      if (label) label.textContent = node.open ? 'Collapse' : 'Edit';
+    });
     state.openFields = new Set([...el.querySelectorAll('[data-builder-field][open]')].map((node) => node.dataset.builderField));
   }));
 }

@@ -125,6 +125,14 @@ export function bindQuestionnaire(root, definition) {
     root.addEventListener('change', () => root._refreshQuestionnaire?.());
     root.addEventListener('toggle', (event) => {
       const details = event.target;
+      if (details.matches('[data-form-section]')) {
+        const label = details.querySelector('[data-collapse-label]');
+        if (label) label.textContent = details.open ? 'Collapse section' : 'Open section';
+      }
+      if (details.matches('[data-question-collapse]')) {
+        const label = details.querySelector('[data-collapse-label]');
+        if (label) label.textContent = details.open ? 'Collapse' : 'Open';
+      }
       if (details.matches('[data-form-section]') && details.open) {
         root.querySelectorAll('[data-form-section][open]').forEach((other) => { if (other !== details) other.open = false; });
       }
@@ -156,7 +164,7 @@ export function renderQuestionnaire(definition) {
   if (!sections.length) return '<p class="text-sm text-slate-500">No sections/fields defined.</p>';
   return `<div class="form-questionnaire space-y-3">${sections.map((section, sectionIndex) => `
     <details class="rounded-lg border border-slate-200 bg-white" data-form-section data-section="${esc(section.id || sectionIndex)}" ${sectionIndex === 0 ? 'open' : ''}>
-      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block font-medium text-slate-900">${esc(section.title || `Section ${sectionIndex + 1}`)}</span>${section.description ? `<span class="block mt-1 text-xs text-slate-500">${esc(section.description)}</span>` : ''}</span><span data-section-progress class="shrink-0 text-xs text-slate-500">${(section.fields || []).length} ${(section.fields || []).length === 1 ? 'question' : 'questions'} · 0 answered</span></summary>
+      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block font-medium text-slate-900">${esc(section.title || `Section ${sectionIndex + 1}`)}</span>${section.description ? `<span class="block mt-1 text-sm text-slate-500">${esc(section.description)}</span>` : ''}</span><span class="shrink-0 text-right"><span data-section-progress class="block text-sm text-slate-500">${(section.fields || []).length} ${(section.fields || []).length === 1 ? 'question' : 'questions'} · 0 answered</span><span data-collapse-label class="text-sm text-brand-700">${sectionIndex === 0 ? 'Collapse section' : 'Open section'}</span></span></summary>
       <div class="border-t border-slate-100 p-3 sm:p-4"><div class="space-y-3">${(section.fields || []).map((field) => renderField(field)).join('')}</div></div>
     </details>`).join('')}</div>`;
 }
@@ -170,7 +178,7 @@ function renderField(field) {
   const mark = `<span data-required-mark class="hidden text-red-500">*</span>`;
   const help = field.helpText || field.help_text || field.description ? `<p class="mt-1 text-xs text-slate-500">${esc(field.helpText || field.help_text || field.description)}</p>` : '';
   const attrs = `data-key="${key}" id="field_${key}"`;
-  const wrapper = (content) => `<div data-question="${key}" data-visible="true"><details class="rounded-md border border-slate-200 bg-white" data-question-collapse><summary class="cursor-pointer list-none px-3 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-base font-medium text-slate-800">${field.code ? `<span class="text-sm text-brand-700">${esc(field.code)} · </span>` : ''}${label} <span data-required-mark class="hidden text-red-500">*</span></span><span class="mt-1 block text-sm text-slate-500">${esc(({ short_text: 'Short text', long_text: 'Long text', integer: 'Number', yes_no: 'Yes / No' })[field.type] || field.type || 'Text')}</span></span><span class="shrink-0 text-sm text-brand-700">Open⌄</span></summary><div class="border-t border-slate-100 p-3 sm:p-4">${content}${help}</div></details></div>`;
+  const wrapper = (content) => `<div data-question="${key}" data-visible="true"><details class="rounded-md border border-slate-200 bg-white" data-question-collapse><summary class="cursor-pointer list-none px-3 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-base font-medium text-slate-800">${field.code ? `<span class="text-sm text-brand-700">${esc(field.code)} · </span>` : ''}${label} <span data-required-mark class="hidden text-red-500">*</span></span><span class="mt-1 block text-sm text-slate-500">${esc(({ short_text: 'Short text', long_text: 'Long text', integer: 'Number', yes_no: 'Yes / No' })[field.type] || field.type || 'Text')}</span></span><span class="shrink-0 text-sm text-brand-700"><span data-collapse-label>Open</span> <span data-collapse-arrow aria-hidden="true">⌄</span></span></summary><div class="border-t border-slate-100 p-3 sm:p-4">${content}${help}</div></details></div>`;
   const opts = (field.options || []).map((option) => typeof option === 'string' ? { label: option, value: option } : option);
   if (type === 'textarea') return wrapper(`<label class="label" for="field_${key}">${label} ${mark}</label><textarea class="input" rows="3" ${attrs} ${required ? 'required' : ''} placeholder="${esc(field.placeholder || '')}">${esc(value)}</textarea>`);
   if (type === 'checkbox') {
