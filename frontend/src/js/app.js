@@ -731,7 +731,7 @@ function bindBuilder(state, containerId, onChange) {
   el.onclick = (event) => {
     const button = event.target.closest('[data-action]'); if (!button) return;
     const { action, prop, path = '' } = button.dataset; const si = Number(button.dataset.s); const fi = Number(button.dataset.f);
-    if (action === 'add-section') { const section = { id: ownId(), title: `Section ${state.sections.length + 1}`, description: '', fields: [] }; state.sections.push(section); state.openSections.add(section.id); }
+    if (action === 'add-section') { const section = { id: ownId(), title: `Section ${state.sections.length + 1}`, description: '', fields: [] }; state.sections.push(section); state.openSections.clear(); state.openFields.clear(); state.openSections.add(section.id); }
     else if (action === 'remove-section') {
       const [removedSection] = state.sections.splice(si, 1); state.openSections.delete(removedSection.id); const removedKeys = new Set(removedSection.fields.map((field) => field.key));
       const clean = (group) => { if (!group?.conditions) return null; group.conditions = group.conditions.filter((term) => term.conditions ? !!clean(term) : !removedKeys.has(term.fieldKey)); return group.conditions.length ? group : null; };
@@ -739,7 +739,7 @@ function bindBuilder(state, containerId, onChange) {
     }
     else if (action === 'move-section-up' && si > 0) [state.sections[si - 1], state.sections[si]] = [state.sections[si], state.sections[si - 1]];
     else if (action === 'move-section-down' && si < state.sections.length - 1) [state.sections[si + 1], state.sections[si]] = [state.sections[si], state.sections[si + 1]];
-    else if (action === 'add-field') { const field = defaultField(); state.sections[si].fields.push(field); state.openSections.add(state.sections[si].id); state.openFields.add(field.id); }
+    else if (action === 'add-field') { const field = defaultField(); state.sections[si].fields.push(field); state.openSections.clear(); state.openSections.add(state.sections[si].id); state.openFields.clear(); state.openFields.add(field.id); }
     else if (action === 'remove-field') {
       const [removed] = state.sections[si].fields.splice(fi, 1); state.openFields.delete(removed.id); const oldKey = removed.key;
       const clean = (group) => { if (!group?.conditions) return null; group.conditions = group.conditions.filter((term) => term.conditions ? !!clean(term) : term.fieldKey !== oldKey); return group.conditions.length ? group : null; };
