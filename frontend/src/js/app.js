@@ -574,9 +574,7 @@ function defaultField() {
   return { id: ownId(), key: '', code: '', label: '', helpText: '', type: 'text', required: false, optionsText: '', placeholder: '', min: '', max: '', minLength: '', maxLength: '', default: '', visibleWhen: null, requiredWhen: null };
 }
 function normalizeDef(def) {
-  return {
-    title: def?.title || 'Form',
-    sections: (Array.isArray(def?.sections) && def.sections.length ? def.sections : [{ title: 'General', fields: [] }]).map((section) => ({
+  const sections = (Array.isArray(def?.sections) && def.sections.length ? def.sections : [{ title: 'General', fields: [] }]).map((section) => ({
       id: section.id || ownId(), title: section.title || 'Section', description: section.description || '',
       fields: (section.fields || []).map((field) => ({
         id: field.id || ownId(), key: field.key || slugKey(field.label), code: field.code || '', label: field.label || '',
@@ -588,7 +586,12 @@ function normalizeDef(def) {
         default: field.default ?? '', visibleWhen: field.visibleWhen || null, requiredWhen: field.requiredWhen || null,
         allowOther: !!field.allowOther,
       })),
-    })),
+    }));
+  return {
+    title: def?.title || 'Form',
+    sections,
+    openSections: new Set(sections.slice(0, 1).map((section) => section.id)),
+    openFields: new Set(),
   };
 }
 function allBuilderFields(state) { return state.sections.flatMap((section) => section.fields); }
@@ -661,7 +664,14 @@ function builderFieldRow(sectionIndex, fieldIndex, field, state) {
     ${enabled ? `<p class="mt-2 text-xs text-slate-600"><span class="font-semibold">Rule:</span> ${esc(summarizeCondition(field[property], state))}</p>` : ''}
     ${enabled && !otherFields.length ? '<p class="mt-2 text-xs text-amber-700">Add another question before configuring a rule.</p>' : ''}
   </div>`;
-  return `<div class="rounded-lg border border-slate-200 p-4 bg-white" data-s="${sectionIndex}" data-f="${fieldIndex}">
+  const summaryLabel = field.label || `Question ${fieldIndex + 1} (untitled)`;
+  const summaryMeta = [FIELD_TYPES.find((type) => type.value === field.type)?.label || field.type, field.required ? 'Required' : 'Optional', field.code].filter(Boolean).join(' · ');
+  return `<details class="rounded-lg border border-slate-200 bg-white" data-builder-field="${esc(field.id)}" data-s="${sectionIndex}" data-f="${fieldIndex}" ${state.openFields.has(field.id) ? 'open' : ''}>
+      <summary class="cursor-pointer list-none p-3 flex items-start justify-between gap-3">
+      <span class="min-w-0"><span class="block text-sm font-medium text-slate-800 truncate" title="${esc(summaryLabel)}">${esc(summaryLabel)}</span><span class="block mt-1 text-xs text-slate-500">${esc(summaryMeta)}</span></span>
+      <span class="flex shrink-0 items-center gap-3"><span class="text-xs text-brand-700">Edit</span><span class="text-sm text-brand-700" aria-hidden="true">⌄</span></span>
+    </summary>
+    <div class="border-t border-slate-100 p-4" data-s="${sectionIndex}" data-f="${fieldIndex}">
     <div class="flex items-start justify-between gap-3 mb-3"><p class="text-sm font-medium text-slate-700">Question ${fieldIndex + 1}</p><div class="flex gap-3"><button type="button" class="text-sm text-brand-700" data-action="duplicate-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Duplicate</button><button type="button" class="text-sm text-red-600" data-action="remove-field" data-s="${sectionIndex}" data-f="${fieldIndex}">Remove</button></div></div>
     <div class="grid gap-3 sm:grid-cols-2">
       <div><label class="label">Question label</label><input class="input" data-action="field-label" data-s="${sectionIndex}" data-f="${fieldIndex}" value="${esc(field.label)}" placeholder="Question text" /></div>
@@ -678,16 +688,27 @@ function builderFieldRow(sectionIndex, fieldIndex, field, state) {
     ${ruleEditor('visibleWhen', 'Show this question only when…', !!field.visibleWhen)}
     ${ruleEditor('requiredWhen', 'Make required only when…', !!field.requiredWhen)}
     <div class="mt-3 flex gap-2"><button type="button" class="btn-secondary text-xs" data-action="move-field-up" data-s="${sectionIndex}" data-f="${fieldIndex}" ${fieldIndex === 0 ? 'disabled' : ''}>Move up</button><button type="button" class="btn-secondary text-xs" data-action="move-field-down" data-s="${sectionIndex}" data-f="${fieldIndex}" ${fieldIndex === state.sections[sectionIndex].fields.length - 1 ? 'disabled' : ''}>Move down</button></div>
-  </div>`;
+    </div>
+  </details>`;
 }
 function renderBuilder(state, containerId) {
   const el = document.getElementById(containerId); if (!el) return;
-  el.innerHTML = `<div class="space-y-6">${state.sections.map((section, si) => `
-    <section class="rounded-xl border border-slate-200 p-4" data-section-index="${si}">
+  el.innerHTML = `<div class="space-y-3">${state.sections.map((section, si) => `
+    <details class="rounded-xl border border-slate-200 bg-white" data-builder-section="${esc(section.id)}" ${state.openSections.has(section.id) ? 'open' : ''}>
+      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block font-medium text-slate-800 truncate" title="${esc(section.title || `Section ${si + 1}`)}">${esc(section.title || `Section ${si + 1}`)}</span><span class="block text-xs text-slate-500 truncate max-w-xl">${section.fields.length} ${section.fields.length === 1 ? 'question' : 'questions'}${section.description ? ` · ${esc(section.description)}` : ''}</span></span><span class="shrink-0 text-sm text-brand-700">Edit section⌄</span></summary>
+      <div class="border-t border-slate-100 p-4" data-section-index="${si}">
       <div class="grid gap-3 sm:grid-cols-2 mb-4"><div><label class="label">Section title</label><input class="input" data-action="section-title" data-s="${si}" value="${esc(section.title)}" /></div><div><label class="label">Section instructions (optional)</label><input class="input" data-action="section-description" data-s="${si}" value="${esc(section.description)}" /></div></div>
       <div class="space-y-3">${section.fields.map((field, fi) => builderFieldRow(si, fi, field, state)).join('')}</div>
       <div class="mt-4 flex flex-wrap gap-2"><button type="button" class="btn-secondary" data-action="add-field" data-s="${si}">+ Add question</button>${state.sections.length > 1 ? `<button type="button" class="btn-secondary text-red-700" data-action="remove-section" data-s="${si}">Remove section</button>` : ''}<button type="button" class="btn-secondary" data-action="move-section-up" data-s="${si}" ${si === 0 ? 'disabled' : ''}>Section up</button><button type="button" class="btn-secondary" data-action="move-section-down" data-s="${si}" ${si === state.sections.length - 1 ? 'disabled' : ''}>Section down</button></div>
-    </section>`).join('')}<button type="button" class="btn-secondary" data-action="add-section">+ Add section</button></div>`;
+      </div>
+    </details>`).join('')}<button type="button" class="btn-secondary" data-action="add-section">+ Add section</button></div>`;
+  el.querySelectorAll('[data-builder-section]').forEach((details) => details.addEventListener('toggle', () => {
+    state.openSections = new Set([...el.querySelectorAll('[data-builder-section][open]')].map((node) => node.dataset.builderSection));
+  }));
+  el.querySelectorAll('[data-builder-field]').forEach((details) => details.addEventListener('toggle', () => {
+    if (details.open) details.parentElement.querySelectorAll('[data-builder-field][open]').forEach((node) => { if (node !== details) node.open = false; });
+    state.openFields = new Set([...el.querySelectorAll('[data-builder-field][open]')].map((node) => node.dataset.builderField));
+  }));
 }
 function setAtPath(root, path, value) {
   const parts = path.split('.').filter(Boolean).map(Number); const last = parts.pop();
@@ -703,21 +724,21 @@ function bindBuilder(state, containerId, onChange) {
   el.onclick = (event) => {
     const button = event.target.closest('[data-action]'); if (!button) return;
     const { action, prop, path = '' } = button.dataset; const si = Number(button.dataset.s); const fi = Number(button.dataset.f);
-    if (action === 'add-section') state.sections.push({ id: ownId(), title: `Section ${state.sections.length + 1}`, description: '', fields: [] });
+    if (action === 'add-section') { const section = { id: ownId(), title: `Section ${state.sections.length + 1}`, description: '', fields: [] }; state.sections.push(section); state.openSections.add(section.id); }
     else if (action === 'remove-section') {
-      const [removedSection] = state.sections.splice(si, 1); const removedKeys = new Set(removedSection.fields.map((field) => field.key));
+      const [removedSection] = state.sections.splice(si, 1); state.openSections.delete(removedSection.id); const removedKeys = new Set(removedSection.fields.map((field) => field.key));
       const clean = (group) => { if (!group?.conditions) return null; group.conditions = group.conditions.filter((term) => term.conditions ? !!clean(term) : !removedKeys.has(term.fieldKey)); return group.conditions.length ? group : null; };
       allBuilderFields(state).forEach((candidate) => { candidate.visibleWhen = clean(candidate.visibleWhen); candidate.requiredWhen = clean(candidate.requiredWhen); });
     }
     else if (action === 'move-section-up' && si > 0) [state.sections[si - 1], state.sections[si]] = [state.sections[si], state.sections[si - 1]];
     else if (action === 'move-section-down' && si < state.sections.length - 1) [state.sections[si + 1], state.sections[si]] = [state.sections[si], state.sections[si + 1]];
-    else if (action === 'add-field') state.sections[si].fields.push(defaultField());
+    else if (action === 'add-field') { const field = defaultField(); state.sections[si].fields.push(field); state.openSections.add(state.sections[si].id); state.openFields.add(field.id); }
     else if (action === 'remove-field') {
-      const [removed] = state.sections[si].fields.splice(fi, 1); const oldKey = removed.key;
+      const [removed] = state.sections[si].fields.splice(fi, 1); state.openFields.delete(removed.id); const oldKey = removed.key;
       const clean = (group) => { if (!group?.conditions) return null; group.conditions = group.conditions.filter((term) => term.conditions ? !!clean(term) : term.fieldKey !== oldKey); return group.conditions.length ? group : null; };
       allBuilderFields(state).forEach((candidate) => { candidate.visibleWhen = clean(candidate.visibleWhen); candidate.requiredWhen = clean(candidate.requiredWhen); });
     }
-    else if (action === 'duplicate-field') { const copy = structuredClone(state.sections[si].fields[fi]); copy.id = ownId(); copy.key = `${copy.key || slugKey(copy.label)}_copy`; state.sections[si].fields.splice(fi + 1, 0, copy); }
+    else if (action === 'duplicate-field') { const copy = structuredClone(state.sections[si].fields[fi]); copy.id = ownId(); copy.key = `${copy.key || slugKey(copy.label)}_copy`; state.sections[si].fields.splice(fi + 1, 0, copy); state.openFields.add(copy.id); }
     else if (action === 'move-field-up' && fi > 0) [state.sections[si].fields[fi - 1], state.sections[si].fields[fi]] = [state.sections[si].fields[fi], state.sections[si].fields[fi - 1]];
     else if (action === 'move-field-down' && fi < state.sections[si].fields.length - 1) [state.sections[si].fields[fi + 1], state.sections[si].fields[fi]] = [state.sections[si].fields[fi], state.sections[si].fields[fi + 1]];
     else if (action === 'condition-add' || action === 'condition-add-group') { const group = resolveConditionGroup(state.sections[si].fields[fi], prop, path); if (action === 'condition-add') { const term = newConditionField(state, state.sections[si].fields[fi]); if (term) group.conditions.push(term); } else group.conditions.push({ logic: 'and', conditions: [] }); }
@@ -736,8 +757,8 @@ function bindBuilder(state, containerId, onChange) {
     if (action === 'field-type') { field.type = input.value; rerender(); return; }
     if (action === 'field-required') field.required = input.checked;
     else if (action === 'field-other') field.allowOther = input.checked;
-    else if (action === 'section-title') state.sections[si].title = input.value;
-    else if (action === 'section-description') state.sections[si].description = input.value;
+    else if (action === 'section-title') { state.sections[si].title = input.value; rerender(); return; }
+    else if (action === 'section-description') { state.sections[si].description = input.value; rerender(); return; }
     else if (action === 'field-label') {
       const automatic = !field.key || field.key === slugKey(field.label); const oldKey = field.key; field.label = input.value;
       if (automatic) {

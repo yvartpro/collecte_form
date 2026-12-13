@@ -94,8 +94,11 @@ export function bindQuestionnaire(root, definition) {
       wrapper.hidden = !visible;
       wrapper.dataset.visible = String(visible);
       const required = visible && (field.requiredWhen ? evaluateCondition(field.requiredWhen, answers) : !!field.required);
+      const section = wrapper.closest('[data-form-section]');
+      const question = wrapper.querySelector('[data-question-collapse]');
+      const inputsAreOpen = Boolean(section?.open && question?.open);
       wrapper.querySelectorAll(`[data-key="${CSS.escape(field.key)}"]`).forEach((input) => {
-        input.required = required && sectionIndexByKey.get(field.key) === (root._currentSectionIndex || 0) && field.type !== 'checkbox' && (field.type !== 'radio' || input === wrapper.querySelector(`[data-key="${CSS.escape(field.key)}"]`));
+        input.required = required && inputsAreOpen && field.type !== 'checkbox' && (field.type !== 'radio' || input === wrapper.querySelector(`[data-key="${CSS.escape(field.key)}"]`));
       });
       wrapper.querySelector('[data-required-mark]')?.classList.toggle('hidden', !required);
       const otherInput = wrapper.querySelector(`[data-other-input="${CSS.escape(field.key)}"]`);
@@ -104,49 +107,38 @@ export function bindQuestionnaire(root, definition) {
           ? [...wrapper.querySelectorAll(`[data-key="${CSS.escape(field.key)}"]`)].some((input) => input.checked && input.value === '__other__')
           : [...wrapper.querySelectorAll(`[data-key="${CSS.escape(field.key)}"]`)].some((input) => input.checked && input.value === '__other__') || wrapper.querySelector('select')?.value === '__other__';
         otherInput.classList.toggle('hidden', !visible || !selected);
-        otherInput.required = visible && selected;
+        otherInput.required = visible && inputsAreOpen && selected;
       }
     }
     const sectionNodes = [...root.querySelectorAll('[data-form-section]')];
-    root._currentSectionIndex = Math.min(root._currentSectionIndex || 0, Math.max(0, sectionNodes.length - 1));
-    sectionNodes.forEach((section, index) => { section.hidden = index !== root._currentSectionIndex; });
-    const nav = root.querySelector('[data-section-navigation]');
-    if (nav) {
-      nav.querySelector('[data-section-count]').textContent = `Section ${root._currentSectionIndex + 1} of ${sectionNodes.length}`;
-      nav.querySelector('[data-section-nav="previous"]').hidden = root._currentSectionIndex === 0;
-      nav.querySelector('[data-section-nav="next"]').hidden = root._currentSectionIndex >= sectionNodes.length - 1;
+    for (const section of sectionNodes) {
+      const sectionFields = activeDefinition.sections.find((item) => item.id === section.dataset.section)?.fields || [];
+      const answeredCount = sectionFields.filter((field) => visibility.get(field.key) && !isEmpty(rawAnswers[field.key])).length;
+      const progress = section.querySelector('[data-section-progress]');
+      if (progress) progress.textContent = `${sectionFields.length} ${sectionFields.length === 1 ? 'question' : 'questions'} · ${answeredCount} answered`;
     }
-    const submitIsAvailable = root._currentSectionIndex >= sectionNodes.length - 1;
-    root.closest('form')?.querySelectorAll('button[type="submit"]').forEach((button) => { button.hidden = !submitIsAvailable; });
   };
   if (root.dataset.questionnaireBound !== 'true') {
     root.dataset.questionnaireBound = 'true';
     root._refreshQuestionnaire = () => refresh();
     root.addEventListener('input', () => root._refreshQuestionnaire?.());
     root.addEventListener('change', () => root._refreshQuestionnaire?.());
-    root.addEventListener('click', (event) => {
-      const button = event.target.closest('[data-section-nav]');
-      if (!button) return;
-      const sections = [...root.querySelectorAll('[data-form-section]')];
-      const current = root._currentSectionIndex || 0;
-      const section = sections[current];
-      const errorNode = section?.querySelector('[data-section-error]');
-      if (button.dataset.sectionNav === 'next') {
-        const answers = collectAnswers(root._questionnaireDefinition, root);
-        const errors = validateAnswers({ sections: [root._questionnaireDefinition.sections[current]] }, answers);
-        if (errors.length) {
-          errorNode.classList.remove('hidden');
-          errorNode.innerHTML = `<ul class="list-disc pl-5">${errors.map((message) => `<li>${esc(message)}</li>`).join('')}</ul>`;
-          return;
-        }
-        if (errorNode) { errorNode.classList.add('hidden'); errorNode.textContent = ''; }
-        root._currentSectionIndex = Math.min(current + 1, sections.length - 1);
-      } else {
-        root._currentSectionIndex = Math.max(0, current - 1);
+    root.addEventListener('toggle', (event) => {
+      const details = event.target;
+      if (details.matches('[data-form-section]') && details.open) {
+        root.querySelectorAll('[data-form-section][open]').forEach((other) => { if (other !== details) other.open = false; });
+      }
+      if (details.matches('[data-question-collapse]') && details.open) {
+        details.closest('[data-form-section]')?.querySelectorAll('[data-question-collapse][open]').forEach((other) => { if (other !== details) other.open = false; });
       }
       root._refreshQuestionnaire?.();
+    }, true);
+    root.addEventListener('click', (event) => {
+      const summary = event.target.closest('[data-question-collapse] > summary, [data-form-section] > summary');
+      if (!summary) return;
+      root._refreshQuestionnaire?.();
     });
-    root._resetQuestionnaire = () => { root._currentSectionIndex = 0; root._refreshQuestionnaire?.(); };
+    root._resetQuestionnaire = () => { root._refreshQuestionnaire?.(); };
   }
   refresh();
   return refresh;
@@ -162,18 +154,11 @@ function getDefault(field) {
 export function renderQuestionnaire(definition) {
   const sections = definition?.sections || [];
   if (!sections.length) return '<p class="text-sm text-slate-500">No sections/fields defined.</p>';
-  return `${sections.map((section, sectionIndex) => `
-    <section class="mb-6" data-form-section data-section="${esc(section.id || sectionIndex)}" data-section-index="${sectionIndex}" ${sectionIndex ? 'hidden' : ''}>
-      <h3 class="text-base font-semibold text-slate-900 mb-1">${esc(section.title || `Section ${sectionIndex + 1}`)}</h3>
-      ${section.description ? `<p class="mb-3 text-sm text-slate-600">${esc(section.description)}</p>` : ''}
-      <div data-section-error class="hidden mb-3 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700"></div>
-      <div class="space-y-4">${(section.fields || []).map((field) => renderField(field)).join('')}</div>
-    </section>`).join('')}
-    ${sections.length > 1 ? `<div data-section-navigation class="mb-4 flex items-center justify-between gap-3 border-t border-slate-200 pt-4">
-      <button type="button" class="btn-secondary" data-section-nav="previous" hidden>Previous</button>
-      <span data-section-count class="text-sm text-slate-500">Section 1 of ${sections.length}</span>
-      <button type="button" class="btn-primary" data-section-nav="next">Continue</button>
-    </div>` : ''}`;
+  return `<div class="space-y-3">${sections.map((section, sectionIndex) => `
+    <details class="rounded-lg border border-slate-200 bg-white" data-form-section data-section="${esc(section.id || sectionIndex)}" ${sectionIndex === 0 ? 'open' : ''}>
+      <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block font-medium text-slate-900">${esc(section.title || `Section ${sectionIndex + 1}`)}</span>${section.description ? `<span class="block mt-1 text-xs text-slate-500">${esc(section.description)}</span>` : ''}</span><span data-section-progress class="shrink-0 text-xs text-slate-500">${(section.fields || []).length} ${(section.fields || []).length === 1 ? 'question' : 'questions'} · 0 answered</span></summary>
+      <div class="border-t border-slate-100 p-3 sm:p-4"><div class="space-y-3">${(section.fields || []).map((field) => renderField(field)).join('')}</div></div>
+    </details>`).join('')}</div>`;
 }
 
 function renderField(field) {
@@ -181,11 +166,11 @@ function renderField(field) {
   const type = ({ short_text: 'text', long_text: 'textarea', integer: 'number', yes_no: 'boolean' })[field.type] || field.type || 'text';
   const label = esc(field.label || field.key);
   const value = getDefault(field);
-  const required = field.required && !field.requiredWhen && !field.visibleWhen;
-  const mark = `<span data-required-mark class="${required ? '' : 'hidden'} text-red-500">*</span>`;
+  const required = false;
+  const mark = `<span data-required-mark class="hidden text-red-500">*</span>`;
   const help = field.helpText || field.help_text || field.description ? `<p class="mt-1 text-xs text-slate-500">${esc(field.helpText || field.help_text || field.description)}</p>` : '';
   const attrs = `data-key="${key}" id="field_${key}"`;
-  const wrapper = (content) => `<div data-question="${key}" data-visible="true">${content}${help}</div>`;
+  const wrapper = (content) => `<div data-question="${key}" data-visible="true"><details class="rounded-md border border-slate-200 bg-white" data-question-collapse><summary class="cursor-pointer list-none px-3 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-sm font-medium text-slate-800">${field.code ? `<span class="text-xs text-brand-700">${esc(field.code)} · </span>` : ''}${label} <span data-required-mark class="hidden text-red-500">*</span></span><span class="mt-1 block text-xs text-slate-500">${esc(({ short_text: 'Short text', long_text: 'Long text', integer: 'Number', yes_no: 'Yes / No' })[field.type] || field.type || 'Text')}</span></span><span class="shrink-0 text-sm text-brand-700">Open⌄</span></summary><div class="border-t border-slate-100 p-3 sm:p-4">${content}${help}</div></details></div>`;
   const opts = (field.options || []).map((option) => typeof option === 'string' ? { label: option, value: option } : option);
   if (type === 'textarea') return wrapper(`<label class="label" for="field_${key}">${label} ${mark}</label><textarea class="input" rows="3" ${attrs} ${required ? 'required' : ''} placeholder="${esc(field.placeholder || '')}">${esc(value)}</textarea>`);
   if (type === 'checkbox') {
