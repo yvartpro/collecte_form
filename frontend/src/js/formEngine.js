@@ -42,11 +42,13 @@ export function collectAnswers(definition, root) {
 export function validateAnswers(definition, answers) {
   const errors = [];
   const fields = fieldsOf(definition);
+  const visibility = evaluateVisibility(fields, answers);
+  const visibleAnswers = Object.fromEntries(fields.filter((field) => visibility.get(field.key) && Object.hasOwn(answers, field.key)).map((field) => [field.key, answers[field.key]]));
   for (const field of fields) {
-    const visible = !field.visibleWhen || evaluateCondition(field.visibleWhen, answers);
+    const visible = visibility.get(field.key) ?? true;
     if (!visible) continue;
     const value = answers[field.key];
-    const required = field.requiredWhen ? evaluateCondition(field.requiredWhen, answers) : !!field.required;
+    const required = field.requiredWhen ? evaluateCondition(field.requiredWhen, visibleAnswers) : !!field.required;
     if (required && isEmpty(value)) {
       errors.push(`${field.code ? `${field.code}: ` : ''}${field.label || field.key} is required.`);
       continue;
@@ -77,6 +79,48 @@ export function validateAnswers(definition, answers) {
   return errors;
 }
 
+export function revealInvalidQuestion(definition, answers, errors, root) {
+  const fields = fieldsOf(definition);
+  const visibility = evaluateVisibility(fields, answers);
+  const visibleAnswers = Object.fromEntries(fields.filter((field) => visibility.get(field.key) && Object.hasOwn(answers, field.key)).map((field) => [field.key, answers[field.key]]));
+  const field = fields.find((candidate) => errors.some((message) =>
+    (candidate.code && message.startsWith(`${candidate.code}:`)) ||
+    (candidate.label && message.includes(candidate.label)) ||
+    message.includes(candidate.key)));
+  if (!field || !visibility.get(field.key)) return;
+  const wrapper = root.querySelector(`[data-question="${CSS.escape(field.key)}"]`);
+  const section = wrapper?.closest('[data-form-section]');
+  const sectionDetail = wrapper?.querySelector('[data-question-collapse]');
+  if (!wrapper || !section || !sectionDetail) return;
+  root.querySelectorAll('[data-form-section][open]').forEach((node) => { node.open = false; });
+  section.open = true;
+  section.querySelectorAll('[data-question-collapse][open]').forEach((node) => { node.open = false; });
+  sectionDetail.open = true;
+  root.querySelectorAll('[data-form-section]').forEach((node) => {
+    const label = node.querySelector('[data-collapse-label]');
+    if (label) label.textContent = node.open ? 'Collapse section' : 'Open section';
+  });
+  section.querySelectorAll('[data-question-collapse]').forEach((node) => {
+    const label = node.querySelector('[data-collapse-label]');
+    if (label) label.textContent = node.open ? 'Collapse' : 'Open';
+  });
+  root._refreshQuestionnaire?.();
+  requestAnimationFrame(() => {
+    wrapper.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    wrapper.querySelector('[data-key]')?.focus({ preventScroll: true });
+  });
+}
+
+function answerSummary(field, value, otherValue) {
+  if (isEmpty(value)) return '';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  const choiceOptions = (field.options || []).map((option) => typeof option === 'string' ? { label: option, value: option } : option);
+  const labelFor = (choice) => String(choice) === '__other__' ? 'Other, specify' : choiceOptions.find((option) => String(option.value) === String(choice))?.label ?? String(choice);
+  const values = Array.isArray(value) ? value.map(labelFor) : ['select', 'radio', 'checkbox'].includes(field.type) ? [labelFor(value)] : [String(value)];
+  const summary = values.join(', ');
+  return values.includes('Other, specify') && String(otherValue || '').trim() ? `${summary}: ${String(otherValue).trim()}` : summary;
+}
+
 export function bindQuestionnaire(root, definition) {
   root._questionnaireDefinition = definition;
   const refresh = () => {
@@ -101,6 +145,12 @@ export function bindQuestionnaire(root, definition) {
         input.required = required && inputsAreOpen && field.type !== 'checkbox' && (field.type !== 'radio' || input === wrapper.querySelector(`[data-key="${CSS.escape(field.key)}"]`));
       });
       wrapper.querySelector('[data-required-mark]')?.classList.toggle('hidden', !required);
+      const answer = rawAnswers[field.key];
+      const answerPreview = wrapper.querySelector('[data-answer-summary]');
+      if (answerPreview) {
+        answerPreview.textContent = answerSummary(field, answer, rawAnswers[`${field.key}__other`]);
+        answerPreview.hidden = !visible || isEmpty(answer);
+      }
       const otherInput = wrapper.querySelector(`[data-other-input="${CSS.escape(field.key)}"]`);
       if (otherInput) {
         const selected = field.type === 'checkbox'
@@ -178,7 +228,7 @@ function renderField(field) {
   const mark = `<span data-required-mark class="hidden text-red-500">*</span>`;
   const help = field.helpText || field.help_text || field.description ? `<p class="mt-1 text-xs text-slate-500">${esc(field.helpText || field.help_text || field.description)}</p>` : '';
   const attrs = `data-key="${key}" id="field_${key}"`;
-  const wrapper = (content) => `<div data-question="${key}" data-visible="true"><details class="rounded-md border border-slate-200 bg-white" data-question-collapse><summary class="cursor-pointer list-none px-3 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-base font-medium text-slate-800">${field.code ? `<span class="text-sm text-brand-700">${esc(field.code)} · </span>` : ''}${label} <span data-required-mark class="hidden text-red-500">*</span></span><span class="mt-1 block text-sm text-slate-500">${esc(({ short_text: 'Short text', long_text: 'Long text', integer: 'Number', yes_no: 'Yes / No' })[field.type] || field.type || 'Text')}</span></span><span class="shrink-0 text-sm text-brand-700"><span data-collapse-label>Open</span> <span data-collapse-arrow aria-hidden="true">⌄</span></span></summary><div class="border-t border-slate-100 p-3 sm:p-4">${content}${help}</div></details></div>`;
+  const wrapper = (content) => `<div data-question="${key}" data-visible="true"><details class="rounded-md border border-slate-200 bg-white" data-question-collapse><summary class="cursor-pointer list-none px-3 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block text-base font-medium text-slate-800">${field.code ? `<span class="text-sm text-brand-700">${esc(field.code)} · </span>` : ''}${label} <span data-required-mark class="hidden text-red-500">*</span></span><span class="mt-1 block text-sm text-slate-500" data-answer-summary hidden></span><span class="mt-1 block text-sm text-slate-500">${esc(({ short_text: 'Short text', long_text: 'Long text', integer: 'Number', yes_no: 'Yes / No' })[field.type] || field.type || 'Text')}</span></span><span class="shrink-0 text-sm text-brand-700"><span data-collapse-label>Open</span> <span data-collapse-arrow aria-hidden="true">⌄</span></span></summary><div class="border-t border-slate-100 p-3 sm:p-4">${content}${help}</div></details></div>`;
   const opts = (field.options || []).map((option) => typeof option === 'string' ? { label: option, value: option } : option);
   if (type === 'textarea') return wrapper(`<label class="label" for="field_${key}">${label} ${mark}</label><textarea class="input" rows="3" ${attrs} ${required ? 'required' : ''} placeholder="${esc(field.placeholder || '')}">${esc(value)}</textarea>`);
   if (type === 'checkbox') {

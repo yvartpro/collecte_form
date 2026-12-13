@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { store } from './store.js';
 import { addRoute, setNotFound, startRouter, navigate } from './router.js';
 import { esc, setApp, pageTitle, loading, errorBox, fmtDate, badge, setPending } from './ui.js';
-import { renderQuestionnaire, collectAnswers as collectFormAnswers, bindQuestionnaire, validateAnswers as validateFormAnswers } from './formEngine.js';
+import { renderQuestionnaire, collectAnswers as collectFormAnswers, bindQuestionnaire, validateAnswers as validateFormAnswers, revealInvalidQuestion } from './formEngine.js';
 
 const APP_VERSION = '0.1.0';
 const INSTALL_DISMISSED_KEY = 'giraso_install_prompt_dismissed_v1';
@@ -1056,7 +1056,7 @@ async function formDetailPage({ params }) {
       <div class="card p-6 max-w-3xl">
         <h3 class="font-semibold text-slate-900 mb-1">Collect data</h3>
         <p class="text-xs text-slate-500 mb-4">Fill the form and save the submission. This is the primary action for investigators.</p>
-        <form id="preview-form" class="space-y-4">
+        <form id="preview-form" class="space-y-4" novalidate>
           <div id="preview-host"></div>
           <div id="submit-msg" class="hidden"></div>
           ${publishedVersion ? '<button class="btn-primary" type="submit">Save submission</button>' : '<p class="rounded-md bg-amber-50 p-3 text-sm text-amber-800">This questionnaire has no published version. Ask a researcher to publish it before data collection.</p>'}
@@ -1180,9 +1180,10 @@ async function formDetailPage({ params }) {
           if (validationErrors.length) {
             submitMsg.className = 'rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700';
             submitMsg.innerHTML = `<ul class="list-disc pl-5">${validationErrors.map((message) => `<li>${esc(message)}</li>`).join('')}</ul>`;
+            revealInvalidQuestion(definition, answers, validationErrors, document.getElementById('preview-host'));
             return;
           }
-          setPending(submitButton, true, 'Saving submission...');
+          setPending(submitButton, true, 'Submitting...');
           try {
             const payload = {
               client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
