@@ -6,7 +6,28 @@ import { renderQuestionnaire, collectAnswers as collectFormAnswers, bindQuestion
 
 const APP_VERSION = '0.1.0';
 const INSTALL_DISMISSED_KEY = 'giraso_install_prompt_dismissed_v1';
+const FORM_DRAFTS_KEY_PREFIX = 'collecte_form_drafts_v1';
 let deferredInstallPrompt = null;
+
+function localFormDraftsKey() {
+  const user = store.getUser();
+  const identity = user?.id || user?.email || 'local-user';
+  return `${FORM_DRAFTS_KEY_PREFIX}:${encodeURIComponent(identity)}`;
+}
+
+function readLocalFormDrafts() {
+  try {
+    const value = JSON.parse(localStorage.getItem(localFormDraftsKey()) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch { return []; }
+}
+
+function writeLocalFormDrafts(drafts) {
+  try {
+    localStorage.setItem(localFormDraftsKey(), JSON.stringify(drafts));
+    return true;
+  } catch { return false; }
+}
 
 /* ----------------------------- Network/status ----------------------------- */
 function updateNetworkIndicator() {
@@ -1055,11 +1076,15 @@ async function formDetailPage({ params }) {
     const renderCollectTab = () => `
       <div class="card p-6 max-w-3xl">
         <h3 class="font-semibold text-slate-900 mb-1">Collect data</h3>
-        <p class="text-xs text-slate-500 mb-4">Fill the form and save the submission. This is the primary action for investigators.</p>
+        <p class="text-sm text-slate-500 mb-4">Complete one section at a time. Your changes are saved on this device as you enter them.</p>
+        <section class="mb-5 rounded-md border border-slate-200 bg-slate-50 p-4" aria-labelledby="local-drafts-heading">
+          <div class="flex flex-wrap items-center justify-between gap-2"><div><h4 id="local-drafts-heading" class="font-semibold text-slate-900">On-device drafts</h4><p class="text-sm text-slate-600">Resume and edit a saved response before submitting it.</p></div><button class="btn-secondary" id="new-response-btn" type="button">New response</button></div>
+          <div id="local-draft-list" class="mt-3"></div>
+        </section>
         <form id="preview-form" class="space-y-4" novalidate>
           <div id="preview-host"></div>
           <div id="submit-msg" class="hidden"></div>
-          ${publishedVersion ? '<button class="btn-primary" type="submit">Save submission</button>' : '<p class="rounded-md bg-amber-50 p-3 text-sm text-amber-800">This questionnaire has no published version. Ask a researcher to publish it before data collection.</p>'}
+          ${publishedVersion ? `<div class="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4"><button class="btn-secondary" id="save-device-draft-btn" type="button">Save draft on this device</button><button class="btn-primary" type="submit">Submit response</button><span class="text-sm text-slate-600" id="local-draft-status" role="status" aria-live="polite"></span></div>` : '<p class="rounded-md bg-amber-50 p-3 text-sm text-amber-800">This questionnaire has no published version. Ask a researcher to publish it before data collection.</p>'}
         </form>
       </div>`;
 
@@ -1163,43 +1188,137 @@ async function formDetailPage({ params }) {
       } else {
         // Collect tab (default)
         tabContent.innerHTML = renderCollectTab();
-        const definition = publishedVersion?.definition;
-        if (definition) {
-          document.getElementById('preview-host').innerHTML = renderDefinition(definition);
-          bindQuestionnaire(document.getElementById('preview-host'), definition);
+        const publishedDefinition = publishedVersion?.definition;
+        let activeDefinition = publishedDefinition;
+        let activeVersionId = publishedVersion?.id;
+        let activeDraftId = null;
+        let localDrafts = readLocalFormDrafts();
+        const previewHost = document.getElementById('preview-host');
+        const formEl = document.getElementById('preview-form');
+        const draftStatus = document.getElementById('local-draft-status');
+        const renderDraftList = () => {
+          const list = document.getElementById('local-draft-list');
+          if (!list) return;
+          const matching = localDrafts.filter((draft) => draft.formId === form.id).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+          if (!matching.length) { list.innerHTML = '<p class="text-sm text-slate-500">No saved responses for this form yet.</p>'; return; }
+          list.innerHTML = `<div class="space-y-2">${matching.map((draft) => {
+            const answerCount = Object.keys(draft.answers || {}).filter((key) => !key.endsWith('__other')).length;
+            return `<div class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-white p-3"><div class="min-w-0"><p class="font-medium text-slate-800">Draft · ${answerCount} answered</p><p class="text-sm text-slate-500">Updated ${esc(fmtDate(draft.updatedAt))} · v${esc(draft.versionNumber || '?')}</p></div><div class="flex gap-2"><button class="btn-secondary" type="button" data-resume-local-draft="${esc(draft.id)}">Resume / edit</button><button class="btn-secondary text-red-700" type="button" data-delete-local-draft="${esc(draft.id)}">Delete</button></div></div>`;
+          }).join('')}</div>`;
+          list.querySelectorAll('[data-resume-local-draft]').forEach((button) => button.addEventListener('click', () => {
+            const draft = localDrafts.find((item) => item.id === button.dataset.resumeLocalDraft);
+            if (!draft) return;
+            activeDraftId = draft.id;
+            activeDefinition = draft.definition || publishedDefinition;
+            activeVersionId = draft.formVersionId || publishedVersion?.id;
+            previewHost.innerHTML = renderDefinition(activeDefinition);
+            bindQuestionnaire(previewHost, activeDefinition, { sectionIndex: draft.sectionIndex || 0, onChange: saveLocalProgress });
+            previewHost._restoreQuestionnaire?.(draft.answers || {}, draft.sectionIndex || 0);
+            if (draftStatus) draftStatus.textContent = 'Draft reopened from this device.';
+            renderDraftList();
+            previewHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }));
+          list.querySelectorAll('[data-delete-local-draft]').forEach((button) => button.addEventListener('click', () => {
+            localDrafts = localDrafts.filter((draft) => draft.id !== button.dataset.deleteLocalDraft);
+            if (activeDraftId === button.dataset.deleteLocalDraft) activeDraftId = null;
+            writeLocalFormDrafts(localDrafts);
+            renderDraftList();
+          }));
+        };
+        const saveLocalProgress = (answers, sectionIndex, force = false) => {
+          if (!activeDefinition) return false;
+          const isNewDraft = !activeDraftId;
+          if (isNewDraft && !force && !Object.keys(answers).length) return true;
+          const now = new Date().toISOString();
+          const previous = localDrafts.find((draft) => draft.id === activeDraftId);
+          activeDraftId ||= ownId();
+          const draft = {
+            ...previous,
+            id: activeDraftId,
+            formId: form.id,
+            formTitle: form.title,
+            projectId: form.project_id,
+            formVersionId: activeVersionId,
+            versionNumber: activeDefinition.version || publishedVersion?.version_number,
+            definition: activeDefinition,
+            answers,
+            sectionIndex,
+            createdAt: previous?.createdAt || now,
+            updatedAt: now,
+          };
+          localDrafts = [...localDrafts.filter((item) => item.id !== draft.id), draft];
+          const saved = writeLocalFormDrafts(localDrafts);
+          if (draftStatus) draftStatus.textContent = saved ? `Saved on this device at ${new Date(now).toLocaleTimeString()}` : 'Could not save on this device. Check available storage.';
+          if (isNewDraft && saved) renderDraftList();
+          return saved;
+        };
+        const newResponse = () => {
+          activeDraftId = null;
+          activeDefinition = publishedDefinition;
+          activeVersionId = publishedVersion?.id;
+          formEl.reset();
+          if (activeDefinition) {
+            previewHost.innerHTML = renderDefinition(activeDefinition);
+            bindQuestionnaire(previewHost, activeDefinition, { onChange: saveLocalProgress });
+          }
+          previewHost._resetQuestionnaire?.();
+          if (draftStatus) draftStatus.textContent = 'New response. Changes save on this device as you enter them.';
+          renderDraftList();
+        };
+        if (publishedDefinition) {
+          previewHost.innerHTML = renderDefinition(publishedDefinition);
+          bindQuestionnaire(previewHost, publishedDefinition, { onChange: saveLocalProgress });
         }
-        document.getElementById('preview-form').addEventListener('submit', async (e) => {
+        renderDraftList();
+        document.getElementById('new-response-btn').addEventListener('click', newResponse);
+        document.getElementById('save-device-draft-btn')?.addEventListener('click', () => {
+          const answers = collectAnswers(activeDefinition, formEl);
+          const saved = saveLocalProgress(answers, previewHost._currentSectionIndex || 0, true);
+          if (draftStatus) draftStatus.textContent = saved ? 'Draft saved on this device. You can resume and edit it later.' : 'Could not save the draft on this device.';
+          renderDraftList();
+        });
+        formEl.addEventListener('submit', async (e) => {
           e.preventDefault();
-          const formEl = e.currentTarget;
           const submitMsg = document.getElementById('submit-msg');
           const submitButton = formEl.querySelector('[type="submit"]');
           submitMsg.classList.add('hidden');
-          if (!publishedVersion || !definition) { submitMsg.className=''; submitMsg.innerHTML = errorBox('This form has no published version to submit against.'); return; }
-          const answers = collectAnswers(definition, formEl);
-          const validationErrors = validateFormAnswers(definition, answers);
+          if (!activeVersionId || !activeDefinition) { submitMsg.className=''; submitMsg.innerHTML = errorBox('This form has no published version to submit against.'); return; }
+          const answers = collectAnswers(activeDefinition, formEl);
+          const validationErrors = validateFormAnswers(activeDefinition, answers);
           if (validationErrors.length) {
             submitMsg.className = 'rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-700';
             submitMsg.innerHTML = `<ul class="list-disc pl-5">${validationErrors.map((message) => `<li>${esc(message)}</li>`).join('')}</ul>`;
-            revealInvalidQuestion(definition, answers, validationErrors, document.getElementById('preview-host'));
+            revealInvalidQuestion(activeDefinition, answers, validationErrors, previewHost);
             return;
           }
+          saveLocalProgress(answers, previewHost._currentSectionIndex || 0, true);
           setPending(submitButton, true, 'Submitting...');
           try {
             const payload = {
               client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
               project_id: form.project_id,
               form_id: form.id,
-              form_version_id: publishedVersion.id,
+              form_version_id: activeVersionId,
               answers,
               status: 'submitted',
               collected_at: new Date().toISOString(),
               submitted_at: new Date().toISOString(),
             };
             await api.post('/api/submissions', payload);
+            localDrafts = localDrafts.filter((draft) => draft.id !== activeDraftId);
+            writeLocalFormDrafts(localDrafts);
+            activeDraftId = null;
+            renderDraftList();
             submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
             submitMsg.textContent = 'Submission saved.';
             formEl.reset();
-            document.getElementById('preview-host')?._resetQuestionnaire?.();
+            activeDefinition = publishedDefinition;
+            activeVersionId = publishedVersion?.id;
+            if (activeDefinition) {
+              previewHost.innerHTML = renderDefinition(activeDefinition);
+              bindQuestionnaire(previewHost, activeDefinition, { onChange: saveLocalProgress });
+            }
+            previewHost._resetQuestionnaire?.();
             setPending(submitButton, false);
           } catch (err) {
             submitMsg.className = ''; submitMsg.innerHTML = errorBox([err.message, ...(err.data?.error?.details || [])].join(' '));

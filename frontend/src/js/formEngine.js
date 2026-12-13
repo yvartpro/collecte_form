@@ -92,6 +92,7 @@ export function revealInvalidQuestion(definition, answers, errors, root) {
   const section = wrapper?.closest('[data-form-section]');
   const sectionDetail = wrapper?.querySelector('[data-question-collapse]');
   if (!wrapper || !section || !sectionDetail) return;
+  root._currentSectionIndex = Number(section.dataset.sectionIndex) || 0;
   root.querySelectorAll('[data-form-section][open]').forEach((node) => { node.open = false; });
   section.open = true;
   section.querySelectorAll('[data-question-collapse][open]').forEach((node) => { node.open = false; });
@@ -121,8 +122,11 @@ function answerSummary(field, value, otherValue) {
   return values.includes('Other, specify') && String(otherValue || '').trim() ? `${summary}: ${String(otherValue).trim()}` : summary;
 }
 
-export function bindQuestionnaire(root, definition) {
+export function bindQuestionnaire(root, definition, options = {}) {
   root._questionnaireDefinition = definition;
+  root._onQuestionnaireChange = options.onChange || root._onQuestionnaireChange || null;
+  root._currentSectionIndex = Math.max(0, Math.min(Number(options.sectionIndex) || 0, Math.max(0, (definition.sections || []).length - 1)));
+  const notifyChange = () => root._onQuestionnaireChange?.(collectAnswers(root._questionnaireDefinition, root), root._currentSectionIndex);
   const refresh = () => {
     const activeDefinition = root._questionnaireDefinition;
     const fields = fieldsOf(activeDefinition);
@@ -140,7 +144,7 @@ export function bindQuestionnaire(root, definition) {
       const required = visible && (field.requiredWhen ? evaluateCondition(field.requiredWhen, answers) : !!field.required);
       const section = wrapper.closest('[data-form-section]');
       const question = wrapper.querySelector('[data-question-collapse]');
-      const inputsAreOpen = Boolean(section?.open && question?.open);
+      const inputsAreOpen = Boolean(section?.open && !section.hidden && question?.open);
       wrapper.querySelectorAll(`[data-key="${CSS.escape(field.key)}"]`).forEach((input) => {
         input.required = required && inputsAreOpen && field.type !== 'checkbox' && (field.type !== 'radio' || input === wrapper.querySelector(`[data-key="${CSS.escape(field.key)}"]`));
       });
@@ -161,6 +165,13 @@ export function bindQuestionnaire(root, definition) {
       }
     }
     const sectionNodes = [...root.querySelectorAll('[data-form-section]')];
+    sectionNodes.forEach((section, index) => { section.hidden = index !== root._currentSectionIndex; });
+    const navigation = root.querySelector('[data-section-navigation]');
+    if (navigation) {
+      navigation.querySelector('[data-section-count]').textContent = `Section ${root._currentSectionIndex + 1} of ${sectionNodes.length}`;
+      navigation.querySelector('[data-section-nav="previous"]').disabled = root._currentSectionIndex === 0;
+      navigation.querySelector('[data-section-nav="next"]').hidden = root._currentSectionIndex >= sectionNodes.length - 1;
+    }
     for (const section of sectionNodes) {
       const sectionFields = activeDefinition.sections.find((item) => item.id === section.dataset.section)?.fields || [];
       const answeredCount = sectionFields.filter((field) => visibility.get(field.key) && !isEmpty(rawAnswers[field.key])).length;
@@ -171,8 +182,8 @@ export function bindQuestionnaire(root, definition) {
   if (root.dataset.questionnaireBound !== 'true') {
     root.dataset.questionnaireBound = 'true';
     root._refreshQuestionnaire = () => refresh();
-    root.addEventListener('input', () => root._refreshQuestionnaire?.());
-    root.addEventListener('change', () => root._refreshQuestionnaire?.());
+    root.addEventListener('input', () => { root._refreshQuestionnaire?.(); notifyChange(); });
+    root.addEventListener('change', () => { root._refreshQuestionnaire?.(); notifyChange(); });
     root.addEventListener('toggle', (event) => {
       const details = event.target;
       if (details.matches('[data-form-section]')) {
@@ -190,13 +201,53 @@ export function bindQuestionnaire(root, definition) {
         details.closest('[data-form-section]')?.querySelectorAll('[data-question-collapse][open]').forEach((other) => { if (other !== details) other.open = false; });
       }
       root._refreshQuestionnaire?.();
+      notifyChange();
     }, true);
     root.addEventListener('click', (event) => {
+      const navButton = event.target.closest('[data-section-nav]');
+      if (navButton) {
+        event.preventDefault();
+        const lastIndex = Math.max(0, root._questionnaireDefinition.sections.length - 1);
+        root._currentSectionIndex = navButton.dataset.sectionNav === 'next'
+          ? Math.min(root._currentSectionIndex + 1, lastIndex)
+          : Math.max(root._currentSectionIndex - 1, 0);
+        root.querySelectorAll('[data-form-section]').forEach((section, index) => {
+          section.open = index === root._currentSectionIndex;
+          const label = section.querySelector('[data-collapse-label]');
+          if (label) label.textContent = section.open ? 'Collapse section' : 'Open section';
+        });
+        root._refreshQuestionnaire?.();
+        notifyChange();
+        root.querySelector('[data-form-section]:not([hidden])')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
       const summary = event.target.closest('[data-question-collapse] > summary, [data-form-section] > summary');
       if (!summary) return;
       root._refreshQuestionnaire?.();
     });
-    root._resetQuestionnaire = () => { root._refreshQuestionnaire?.(); };
+    root._resetQuestionnaire = () => {
+      root._currentSectionIndex = 0;
+      root.querySelectorAll('[data-form-section]').forEach((section, index) => { section.open = index === 0; });
+      root.querySelectorAll('[data-question-collapse]').forEach((question) => { question.open = false; });
+      root._refreshQuestionnaire?.();
+    };
+    root._restoreQuestionnaire = (answers = {}, sectionIndex = 0) => {
+      for (const field of fieldsOf(root._questionnaireDefinition)) {
+        const nodes = [...root.querySelectorAll(`[data-key="${CSS.escape(field.key)}"]`)];
+        const value = answers[field.key];
+        for (const node of nodes) {
+          if (node.type === 'checkbox') node.checked = Array.isArray(value) && value.map(String).includes(node.value);
+          else if (node.type === 'radio') node.checked = value !== undefined && String(value) === node.value;
+          else if (node.tagName === 'SELECT') node.value = value == null ? '' : String(value);
+          else node.value = value == null ? '' : String(value);
+        }
+        const otherInput = root.querySelector(`[data-other-input="${CSS.escape(field.key)}"]`);
+        if (otherInput) otherInput.value = answers[`${field.key}__other`] || '';
+      }
+      root._currentSectionIndex = Math.max(0, Math.min(Number(sectionIndex) || 0, Math.max(0, root._questionnaireDefinition.sections.length - 1)));
+      root.querySelectorAll('[data-form-section]').forEach((section, index) => { section.open = index === root._currentSectionIndex; });
+      root._refreshQuestionnaire?.();
+    };
   }
   refresh();
   return refresh;
@@ -213,10 +264,12 @@ export function renderQuestionnaire(definition) {
   const sections = definition?.sections || [];
   if (!sections.length) return '<p class="text-sm text-slate-500">No sections/fields defined.</p>';
   return `<div class="form-questionnaire space-y-3">${sections.map((section, sectionIndex) => `
-    <details class="rounded-lg border border-slate-200 bg-white" data-form-section data-section="${esc(section.id || sectionIndex)}" ${sectionIndex === 0 ? 'open' : ''}>
+    <details class="rounded-lg border border-slate-200 bg-white" data-form-section data-section="${esc(section.id || sectionIndex)}" data-section-index="${sectionIndex}" ${sectionIndex === 0 ? 'open' : ''} ${sectionIndex ? 'hidden' : ''}>
       <summary class="cursor-pointer list-none px-4 py-3 flex items-center justify-between gap-3"><span class="min-w-0"><span class="block font-medium text-slate-900">${esc(section.title || `Section ${sectionIndex + 1}`)}</span>${section.description ? `<span class="block mt-1 text-sm text-slate-500">${esc(section.description)}</span>` : ''}</span><span class="shrink-0 text-right"><span data-section-progress class="block text-sm text-slate-500">${(section.fields || []).length} ${(section.fields || []).length === 1 ? 'question' : 'questions'} · 0 answered</span><span data-collapse-label class="text-sm text-brand-700">${sectionIndex === 0 ? 'Collapse section' : 'Open section'}</span></span></summary>
       <div class="border-t border-slate-100 p-3 sm:p-4"><div class="space-y-3">${(section.fields || []).map((field) => renderField(field)).join('')}</div></div>
-    </details>`).join('')}</div>`;
+    </details>`).join('')}
+    ${sections.length > 1 ? `<div class="flex items-center justify-between gap-3 border-t border-slate-200 pt-4" data-section-navigation><button class="btn-secondary" type="button" data-section-nav="previous" disabled>Previous</button><span class="text-sm text-slate-600" data-section-count>Section 1 of ${sections.length}</span><button class="btn-primary" type="button" data-section-nav="next">Next</button></div>` : ''}
+  </div>`;
 }
 
 function renderField(field) {
