@@ -6,27 +6,80 @@ import { renderQuestionnaire, collectAnswers as collectFormAnswers, bindQuestion
 
 const APP_VERSION = '0.1.0';
 const INSTALL_DISMISSED_KEY = 'giraso_install_prompt_dismissed_v1';
-const FORM_DRAFTS_KEY_PREFIX = 'collecte_form_drafts_v1';
+const SUBMISSION_DB_NAME = 'collecte_submissions_v1';
+const SUBMISSION_STORE = 'queue';
 let deferredInstallPrompt = null;
 
-function localFormDraftsKey() {
-  const user = store.getUser();
-  const identity = user?.id || user?.email || 'local-user';
-  return `${FORM_DRAFTS_KEY_PREFIX}:${encodeURIComponent(identity)}`;
+function openSubmissionDb() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(SUBMISSION_DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(SUBMISSION_STORE, { keyPath: 'id' });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
 }
 
-function readLocalFormDrafts() {
-  try {
-    const value = JSON.parse(localStorage.getItem(localFormDraftsKey()) || '[]');
-    return Array.isArray(value) ? value : [];
-  } catch { return []; }
+async function queueSubmission(payload) {
+  const db = await openSubmissionDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SUBMISSION_STORE, 'readwrite');
+    tx.objectStore(SUBMISSION_STORE).put({ id: payload.client_submission_id, payload, userId: store.getUser()?.id || null, createdAt: payload.submitted_at });
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
 }
 
-function writeLocalFormDrafts(drafts) {
+async function getQueuedSubmissions() {
+  const db = await openSubmissionDb();
+  const items = await new Promise((resolve, reject) => {
+    const request = db.transaction(SUBMISSION_STORE).objectStore(SUBMISSION_STORE).getAll();
+    request.onsuccess = () => resolve(request.result || []);
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+  return items;
+}
+
+async function removeQueuedSubmission(id) {
+  const db = await openSubmissionDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(SUBMISSION_STORE, 'readwrite');
+    tx.objectStore(SUBMISSION_STORE).delete(id);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+}
+
+let syncingSubmissions = false;
+async function syncQueuedSubmissions() {
+  if (!navigator.onLine || syncingSubmissions) return;
+  syncingSubmissions = true;
+  document.querySelectorAll('[data-sync-status]').forEach((el) => { el.textContent = 'Syncing submissions…'; el.classList.remove('hidden'); });
   try {
-    localStorage.setItem(localFormDraftsKey(), JSON.stringify(drafts));
-    return true;
-  } catch { return false; }
+    const userId = store.getUser()?.id || null;
+    const items = await getQueuedSubmissions();
+    for (const item of items) {
+      if (item.userId !== userId) continue;
+      try {
+        await api.post('/api/submissions', item.payload);
+        await removeQueuedSubmission(item.id);
+      } catch (error) {
+        if (!navigator.onLine || error instanceof TypeError) break;
+        // Keep server-rejected records queued so they can be reviewed or retried.
+        break;
+      }
+    }
+  } catch { /* Keep queued submissions for the next online attempt. */ }
+  finally {
+    syncingSubmissions = false;
+    const remaining = await getQueuedSubmissions().catch(() => []);
+    document.querySelectorAll('[data-sync-status]').forEach((el) => {
+      el.textContent = remaining.length ? 'Submission queued. Waiting to sync.' : 'All submissions synced.';
+      el.classList.remove('hidden');
+    });
+  }
 }
 
 /* ----------------------------- Network/status ----------------------------- */
@@ -1076,15 +1129,11 @@ async function formDetailPage({ params }) {
     const renderCollectTab = () => `
       <div class="card p-6 max-w-3xl">
         <h3 class="font-semibold text-slate-900 mb-1">Collect data</h3>
-        <p class="text-sm text-slate-500 mb-4">Complete one section at a time. Your changes are saved on this device as you enter them.</p>
-        <section class="mb-5 rounded-md border border-slate-200 bg-slate-50 p-4" aria-labelledby="local-drafts-heading">
-          <div class="flex flex-wrap items-center justify-between gap-2"><div><h4 id="local-drafts-heading" class="font-semibold text-slate-900">On-device drafts</h4><p class="text-sm text-slate-600">Resume and edit a saved response before submitting it.</p></div><button class="btn-secondary" id="new-response-btn" type="button">New response</button></div>
-          <div id="local-draft-list" class="mt-3"></div>
-        </section>
+        <p class="text-sm text-slate-500 mb-4">Complete the form and submit it. If you are offline, the submitted response is stored on this device and sent when the connection returns.</p>
         <form id="preview-form" class="space-y-4" novalidate>
           <div id="preview-host"></div>
           <div id="submit-msg" class="hidden"></div>
-          ${publishedVersion ? `<div class="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4"><button class="btn-secondary" id="save-device-draft-btn" type="button">Save draft on this device</button><button class="btn-primary" type="submit">Submit response</button><span class="text-sm text-slate-600" id="local-draft-status" role="status" aria-live="polite"></span></div>` : '<p class="rounded-md bg-amber-50 p-3 text-sm text-amber-800">This questionnaire has no published version. Ask a researcher to publish it before data collection.</p>'}
+          ${publishedVersion ? `<div class="flex flex-wrap items-center gap-3 border-t border-slate-200 pt-4"><button class="btn-primary" type="submit">Submit response</button><span class="text-sm text-slate-600" data-sync-status role="status" aria-live="polite"></span></div>` : '<p class="rounded-md bg-amber-50 p-3 text-sm text-amber-800">This questionnaire has no published version. Ask a researcher to publish it before data collection.</p>'}
         </form>
       </div>`;
 
@@ -1191,92 +1240,13 @@ async function formDetailPage({ params }) {
         const publishedDefinition = publishedVersion?.definition;
         let activeDefinition = publishedDefinition;
         let activeVersionId = publishedVersion?.id;
-        let activeDraftId = null;
-        let localDrafts = readLocalFormDrafts();
         const previewHost = document.getElementById('preview-host');
         const formEl = document.getElementById('preview-form');
-        const draftStatus = document.getElementById('local-draft-status');
-        const renderDraftList = () => {
-          const list = document.getElementById('local-draft-list');
-          if (!list) return;
-          const matching = localDrafts.filter((draft) => draft.formId === form.id).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-          if (!matching.length) { list.innerHTML = '<p class="text-sm text-slate-500">No saved responses for this form yet.</p>'; return; }
-          list.innerHTML = `<div class="space-y-2">${matching.map((draft) => {
-            const answerCount = Object.keys(draft.answers || {}).filter((key) => !key.endsWith('__other')).length;
-            return `<div class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-slate-200 bg-white p-3"><div class="min-w-0"><p class="font-medium text-slate-800">Draft · ${answerCount} answered</p><p class="text-sm text-slate-500">Updated ${esc(fmtDate(draft.updatedAt))} · v${esc(draft.versionNumber || '?')}</p></div><div class="flex gap-2"><button class="btn-secondary" type="button" data-resume-local-draft="${esc(draft.id)}">Resume / edit</button><button class="btn-secondary text-red-700" type="button" data-delete-local-draft="${esc(draft.id)}">Delete</button></div></div>`;
-          }).join('')}</div>`;
-          list.querySelectorAll('[data-resume-local-draft]').forEach((button) => button.addEventListener('click', () => {
-            const draft = localDrafts.find((item) => item.id === button.dataset.resumeLocalDraft);
-            if (!draft) return;
-            activeDraftId = draft.id;
-            activeDefinition = draft.definition || publishedDefinition;
-            activeVersionId = draft.formVersionId || publishedVersion?.id;
-            previewHost.innerHTML = renderDefinition(activeDefinition);
-            bindQuestionnaire(previewHost, activeDefinition, { sectionIndex: draft.sectionIndex || 0, onChange: saveLocalProgress });
-            previewHost._restoreQuestionnaire?.(draft.answers || {}, draft.sectionIndex || 0);
-            if (draftStatus) draftStatus.textContent = 'Draft reopened from this device.';
-            renderDraftList();
-            previewHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
-          }));
-          list.querySelectorAll('[data-delete-local-draft]').forEach((button) => button.addEventListener('click', () => {
-            localDrafts = localDrafts.filter((draft) => draft.id !== button.dataset.deleteLocalDraft);
-            if (activeDraftId === button.dataset.deleteLocalDraft) activeDraftId = null;
-            writeLocalFormDrafts(localDrafts);
-            renderDraftList();
-          }));
-        };
-        const saveLocalProgress = (answers, sectionIndex, force = false) => {
-          if (!activeDefinition) return false;
-          const isNewDraft = !activeDraftId;
-          if (isNewDraft && !force && !Object.keys(answers).length) return true;
-          const now = new Date().toISOString();
-          const previous = localDrafts.find((draft) => draft.id === activeDraftId);
-          activeDraftId ||= ownId();
-          const draft = {
-            ...previous,
-            id: activeDraftId,
-            formId: form.id,
-            formTitle: form.title,
-            projectId: form.project_id,
-            formVersionId: activeVersionId,
-            versionNumber: activeDefinition.version || publishedVersion?.version_number,
-            definition: activeDefinition,
-            answers,
-            sectionIndex,
-            createdAt: previous?.createdAt || now,
-            updatedAt: now,
-          };
-          localDrafts = [...localDrafts.filter((item) => item.id !== draft.id), draft];
-          const saved = writeLocalFormDrafts(localDrafts);
-          if (draftStatus) draftStatus.textContent = saved ? `Saved on this device at ${new Date(now).toLocaleTimeString()}` : 'Could not save on this device. Check available storage.';
-          if (isNewDraft && saved) renderDraftList();
-          return saved;
-        };
-        const newResponse = () => {
-          activeDraftId = null;
-          activeDefinition = publishedDefinition;
-          activeVersionId = publishedVersion?.id;
-          formEl.reset();
-          if (activeDefinition) {
-            previewHost.innerHTML = renderDefinition(activeDefinition);
-            bindQuestionnaire(previewHost, activeDefinition, { onChange: saveLocalProgress });
-          }
-          previewHost._resetQuestionnaire?.();
-          if (draftStatus) draftStatus.textContent = 'New response. Changes save on this device as you enter them.';
-          renderDraftList();
-        };
         if (publishedDefinition) {
           previewHost.innerHTML = renderDefinition(publishedDefinition);
-          bindQuestionnaire(previewHost, publishedDefinition, { onChange: saveLocalProgress });
+          bindQuestionnaire(previewHost, publishedDefinition);
         }
-        renderDraftList();
-        document.getElementById('new-response-btn').addEventListener('click', newResponse);
-        document.getElementById('save-device-draft-btn')?.addEventListener('click', () => {
-          const answers = collectAnswers(activeDefinition, formEl);
-          const saved = saveLocalProgress(answers, previewHost._currentSectionIndex || 0, true);
-          if (draftStatus) draftStatus.textContent = saved ? 'Draft saved on this device. You can resume and edit it later.' : 'Could not save the draft on this device.';
-          renderDraftList();
-        });
+        syncQueuedSubmissions();
         formEl.addEventListener('submit', async (e) => {
           e.preventDefault();
           const submitMsg = document.getElementById('submit-msg');
@@ -1291,32 +1261,37 @@ async function formDetailPage({ params }) {
             revealInvalidQuestion(activeDefinition, answers, validationErrors, previewHost);
             return;
           }
-          saveLocalProgress(answers, previewHost._currentSectionIndex || 0, true);
           setPending(submitButton, true, 'Submitting...');
           try {
+            const submittedAt = new Date().toISOString();
             const payload = {
-              client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random()),
+              client_submission_id: (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`),
               project_id: form.project_id,
               form_id: form.id,
               form_version_id: activeVersionId,
               answers,
               status: 'submitted',
-              collected_at: new Date().toISOString(),
-              submitted_at: new Date().toISOString(),
+              collected_at: submittedAt,
+              submitted_at: submittedAt,
             };
-            await api.post('/api/submissions', payload);
-            localDrafts = localDrafts.filter((draft) => draft.id !== activeDraftId);
-            writeLocalFormDrafts(localDrafts);
-            activeDraftId = null;
-            renderDraftList();
-            submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
-            submitMsg.textContent = 'Submission saved.';
+            try {
+              if (!navigator.onLine) throw new TypeError('Offline');
+              await api.post('/api/submissions', payload);
+              submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
+              submitMsg.textContent = 'Submission received.';
+            } catch (error) {
+              if (navigator.onLine && !(error instanceof TypeError)) throw error;
+              await queueSubmission(payload);
+              submitMsg.className = 'rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-700';
+              submitMsg.textContent = 'Submission saved on this device. It will sync when you are back online.';
+              syncQueuedSubmissions();
+            }
             formEl.reset();
             activeDefinition = publishedDefinition;
             activeVersionId = publishedVersion?.id;
             if (activeDefinition) {
               previewHost.innerHTML = renderDefinition(activeDefinition);
-              bindQuestionnaire(previewHost, activeDefinition, { onChange: saveLocalProgress });
+              bindQuestionnaire(previewHost, activeDefinition);
             }
             previewHost._resetQuestionnaire?.();
             setPending(submitButton, false);
@@ -1455,6 +1430,8 @@ async function init() {
   setupInstallPrompt();
   window.addEventListener('online', updateNetworkIndicator);
   window.addEventListener('offline', updateNetworkIndicator);
+  window.addEventListener('online', syncQueuedSubmissions);
+  if (navigator.onLine) syncQueuedSubmissions();
   const session = store.getSession();
   if (session) {
     try {
